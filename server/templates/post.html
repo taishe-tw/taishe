@@ -2,11 +2,10 @@
 <div class="head">
 <div class="crumbs">
 {{if .BoardName}}<a href="/b/{{.BoardSlug}}"><svg class="back" aria-hidden="true"><use href="#chevron"/></svg>{{template "board-icon" .BoardSlug}}<span>{{.BoardName}}</span></a>{{else}}<a href="/hot"><svg class="back" aria-hidden="true"><use href="#chevron"/></svg><svg class="board-icon flame-icon" aria-hidden="true"><use href="#flame"/></svg><span>熱門</span></a>{{end}}
-{{if and (ne .Post.ParentID 0) (ne .Post.RootID 0) (ne .Post.RootID .Post.ParentID) .Post.RootCode}}<a href="/p/{{.Post.RootCode}}">查看原貼文</a>{{end}}
 {{if or (ne .Post.State "active") (eq .Post.Title "")}}<h1>{{.Title}}</h1>{{end}}
 </div>
 </div>
-{{with .Parent}}<div class="up">{{template "row" (row $ .)}}</div>{{end}}
+{{if .Ancestors}}<div class="up">{{range .Ancestors}}{{template "row" (row $ .)}}{{end}}</div>{{else if .AncestorRoot}}<div class="up">{{template "row" (row $ .AncestorRoot)}}<details class="up-more"><summary><span class="more-open">展開中間 {{len .AncestorsMid}} 則回覆</span><span class="more-close">收起中間 {{len .AncestorsMid}} 則回覆</span></summary>{{range .AncestorsMid}}{{template "row" (row $ .)}}{{end}}</details>{{with .AncestorParent}}{{template "row" (row $ .)}}{{end}}</div>{{end}}
 {{with row . .Post}}<article class="post">
 <header>
 {{template "avatar" .}}

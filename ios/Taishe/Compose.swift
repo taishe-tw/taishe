@@ -37,11 +37,15 @@ extension Session {
         return fresh
     }
 
-    func fetchMentions(_ query: String) async -> [MentionCandidate] {
-        guard !query.isEmpty else { return [] }
+    func fetchMentions(_ query: String, postId: Int? = nil) async -> [MentionCandidate] {
+        if query.isEmpty && (postId ?? 0) <= 0 { return [] }
         var comps = URLComponents()
         comps.path = "/api/mentions"
-        comps.queryItems = [URLQueryItem(name: "q", value: query)]
+        var items = [URLQueryItem(name: "q", value: query)]
+        if let postId, postId > 0 {
+            items.append(URLQueryItem(name: "post_id", value: String(postId)))
+        }
+        comps.queryItems = items
         guard let path = comps.string else { return [] }
         return (try? await fetchQuiet("GET", path)) ?? []
     }
@@ -71,9 +75,42 @@ extension View {
     }
 }
 
-// 支援中文緊接 @（如「謝謝@小美」）與中文顯示名稱搜尋，只在 @ 前緊貼英數底線時略過（避免誤判 email）。
-private func activeMentionRange(in text: String) -> Range<String.Index>? {
-    guard let at = text.lastIndex(of: "@") else { return nil }
+private func mentionCursor(in text: String, selection: TextSelection?) -> String.Index? {
+    guard let selection else { return text.endIndex }
+    switch selection.indices {
+    case .selection(let range):
+        guard range.lowerBound == range.upperBound else { return nil }
+        let idx = range.lowerBound
+        guard idx >= text.startIndex && idx <= text.endIndex else { return text.endIndex }
+        return idx == text.endIndex ? text.endIndex : (idx.samePosition(in: text) ?? text.endIndex)
+    case .multiSelection:
+        return nil
+    @unknown default:
+        return text.endIndex
+    }
+}
+
+private func insertCursor(in text: String, selection: TextSelection?) -> String.Index {
+    guard let selection else { return text.endIndex }
+    switch selection.indices {
+    case .selection(let range):
+        let idx = range.upperBound
+        guard idx >= text.startIndex && idx <= text.endIndex else { return text.endIndex }
+        return idx == text.endIndex ? text.endIndex : (idx.samePosition(in: text) ?? text.endIndex)
+    case .multiSelection:
+        return text.endIndex
+    @unknown default:
+        return text.endIndex
+    }
+}
+
+private let mentionStopChars = Set("，。！？、；：（）「」『』,.!?;:()")
+
+// 支援中文緊接 @（如「謝謝@小美」）、游標中段插入與只打 @ 展開清單，只在 @ 前緊貼英數底線時略過（避免誤判 email）。
+private func activeMentionRange(in text: String, selection: TextSelection?) -> Range<String.Index>? {
+    guard let cursor = mentionCursor(in: text, selection: selection) else { return nil }
+    let prefix = text[..<cursor]
+    guard let at = prefix.lastIndex(of: "@") else { return nil }
     if at > text.startIndex {
         let prev = text[text.index(before: at)]
         if prev.isASCII && (prev.isLetter || prev.isNumber || prev == "_") {
@@ -81,65 +118,191 @@ private func activeMentionRange(in text: String) -> Range<String.Index>? {
         }
     }
     let afterAt = text.index(after: at)
-    let query = text[afterAt...]
-    guard !query.isEmpty, query.unicodeScalars.count <= 20 else { return nil }
-    guard !query.contains(where: { $0.isWhitespace || $0 == "@" }) else { return nil }
-    return at..<text.endIndex
+    let query = text[afterAt..<cursor]
+    guard query.unicodeScalars.count <= 20 else { return nil }
+    guard !query.contains(where: { $0.isWhitespace || $0 == "@" || mentionStopChars.contains($0) }) else { return nil }
+    return at..<cursor
 }
 
-private func activeMentionToken(in text: String) -> String? {
-    guard let range = activeMentionRange(in: text) else { return nil }
+private func activeMentionToken(in text: String, selection: TextSelection?) -> String? {
+    guard let range = activeMentionRange(in: text, selection: selection) else { return nil }
     return String(text[text.index(after: range.lowerBound)..<range.upperBound])
 }
 
-private func applyMention(_ handle: String, to text: String) -> String {
-    guard let range = activeMentionRange(in: text) else { return text }
-    return text.replacingCharacters(in: range, with: "@\(handle) ")
+func insertMentionTrigger(text: inout String, selection: inout TextSelection?) {
+    if activeMentionRange(in: text, selection: selection) != nil { return }
+    let cursor = insertCursor(in: text, selection: selection)
+    let needsSpace: Bool
+    if cursor > text.startIndex {
+        let prev = text[text.index(before: cursor)]
+        needsSpace = prev.isASCII && (prev.isLetter || prev.isNumber || prev == "_")
+    } else {
+        needsSpace = false
+    }
+    let inserted = needsSpace ? " @" : "@"
+    let offset = text.distance(from: text.startIndex, to: cursor)
+    text.insert(contentsOf: inserted, at: cursor)
+    let nextCursor = text.index(text.startIndex, offsetBy: offset + inserted.count)
+    selection = TextSelection(insertionPoint: nextCursor)
+}
+
+private func applyMention(_ handle: String, text: inout String, selection: inout TextSelection?) {
+    guard let range = activeMentionRange(in: text, selection: selection) else { return }
+    // 游標停在既有英文帳號中間時，一併取代緊接在後的帳號字元，避免留下殘字。
+    var replaceEnd = range.upperBound
+    while replaceEnd < text.endIndex {
+        let ch = text[replaceEnd]
+        if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "_") {
+            replaceEnd = text.index(after: replaceEnd)
+        } else {
+            break
+        }
+    }
+    let hasTrailingSpace = replaceEnd < text.endIndex && text[replaceEnd] == " "
+    let replacement = hasTrailingSpace ? "@\(handle)" : "@\(handle) "
+    let startOffset = text.distance(from: text.startIndex, to: range.lowerBound)
+    text.replaceSubrange(range.lowerBound..<replaceEnd, with: replacement)
+    let advance = replacement.count + (hasTrailingSpace ? 1 : 0)
+    let nextCursor = text.index(text.startIndex, offsetBy: min(startOffset + advance, text.count))
+    selection = TextSelection(insertionPoint: nextCursor)
 }
 
 struct MentionBar: View {
     @Binding var text: String
+    @Binding var selection: TextSelection?
+    var postId: Int? = nil
+    var active: Bool = true
     @Environment(Session.self) private var session
     @State private var candidates: [MentionCandidate] = []
+    @State private var loading = false
+    @State private var settled = false
+
+    private var token: String? {
+        active ? activeMentionToken(in: text, selection: selection) : nil
+    }
+
+    private var taskKey: String? {
+        token.map { "\(postId ?? 0)|\($0)" }
+    }
 
     var body: some View {
-        let token = activeMentionToken(in: text)
-        Group {
-            if !candidates.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(candidates) { item in
-                            Button {
-                                text = applyMention(item.handle, to: text)
-                                candidates = []
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Avatar(name: item.avatar, size: 22)
-                                    Text(item.displayName.isEmpty ? "@\(item.handle)" : "\(item.displayName) @\(item.handle)")
-                                        .font(.footnote)
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(Color(UIColor.secondarySystemBackground), in: .capsule)
-                            }
-                            .buttonStyle(.plain)
+        VStack(spacing: 0) {
+            if let token, !candidates.isEmpty || (token.isEmpty && (loading || settled)) {
+                VStack(spacing: 0) {
+                    if !candidates.isEmpty {
+                        if token.isEmpty {
+                            Text("這串討論的成員")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 16)
+                                .padding(.top, 8)
+                                .padding(.bottom, 4)
                         }
+                        if candidates.count <= 4 {
+                            candidateList
+                        } else {
+                            ScrollView {
+                                candidateList
+                            }
+                            .scrollDismissesKeyboard(.never)
+                            .frame(height: 216)
+                        }
+                    } else if loading {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("搜尋帳號中…")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 44)
+                    } else if settled {
+                        HStack(spacing: 8) {
+                            Image(.at)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                            Text("輸入帳號或顯示名稱搜尋")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 44)
                     }
-                    .padding(.horizontal)
-                    .padding(.vertical, 6)
                 }
                 .background(.bar)
                 .overlay(alignment: .top) { Divider() }
             }
         }
-        .task(id: token) {
+        .task(id: taskKey) {
             guard let token else {
                 candidates = []
+                loading = false
+                settled = false
                 return
             }
-            try? await Task.sleep(for: .milliseconds(250))
+            if token.isEmpty && (postId ?? 0) <= 0 {
+                candidates = []
+                loading = false
+                settled = true
+                return
+            }
+            loading = true
+            settled = false
+            if !token.isEmpty {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled else { return }
+            }
+            let hits = await session.fetchMentions(token, postId: postId)
             guard !Task.isCancelled else { return }
-            candidates = await session.fetchMentions(token)
+            candidates = hits
+            loading = false
+            settled = true
+        }
+    }
+
+    private var candidateList: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(candidates.enumerated()), id: \.element.id) { idx, item in
+                Button {
+                    applyMention(item.handle, text: &text, selection: &selection)
+                    candidates = []
+                } label: {
+                    HStack(spacing: 10) {
+                        Avatar(name: item.avatar, size: 32)
+                        VStack(alignment: .leading, spacing: 1) {
+                            if !item.displayName.isEmpty {
+                                Text(item.displayName)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.ink)
+                                    .lineLimit(1)
+                                Text("@\(item.handle)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            } else {
+                                Text("@\(item.handle)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.ink)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 48)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                if idx + 1 < candidates.count {
+                    Divider()
+                        .padding(.leading, 58)
+                }
+            }
         }
     }
 }
@@ -259,6 +422,7 @@ struct ComposeBar: View {
     @Binding var uploading: Bool
     let keyboardVisible: Bool
     let dismissKeyboard: () -> Void
+    let onMention: () -> Void
     @Environment(Session.self) private var session
     @AppStorage("mediaScanConsent") private var mediaScanConsent = false
     @State private var picked: [PhotosPickerItem] = []
@@ -271,7 +435,7 @@ struct ComposeBar: View {
     private var atLimit: Bool { photos.count >= limit }
 
     var body: some View {
-        HStack {
+        HStack(spacing: 8) {
             HStack(spacing: 4) {
                 // 開放選取一般照片含原況照片，上傳時統一繪製為單張靜態 JPEG 並剝除 EXIF 與 GPS。
                 Button {
@@ -316,6 +480,19 @@ struct ComposeBar: View {
             }
             .frame(minHeight: 44)
             .glassEffect(.regular.interactive(), in: .capsule)
+
+            Button {
+                onMention()
+            } label: {
+                Image(.at)
+                    .font(.title2)
+                    .foregroundStyle(Color.ink)
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .circle)
+            .accessibilityLabel("提到他人")
 
             Spacer(minLength: 0)
 
@@ -488,6 +665,8 @@ struct ListWriter: View {
     let close: () -> Void
     @Environment(Session.self) private var session
     @FocusState private var focused: Field?
+    @State private var titleSelection: TextSelection?
+    @State private var textSelection: TextSelection?
 
     private enum Field { case title, body }
 
@@ -526,7 +705,7 @@ struct ListWriter: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                TextField("標題", text: $title, axis: .vertical)
+                TextField("標題", text: $title, selection: $titleSelection, axis: .vertical)
                     .font(.title3.bold())
                     .lineLimit(1...4)
                     .submitLabel(.next)
@@ -534,6 +713,7 @@ struct ListWriter: View {
                     .onChange(of: title) { old, new in
                         guard new.contains(where: { $0 == "\n" || $0 == "\r" }) else { return }
                         let singleReturn = new.count == old.count + 1
+                        titleSelection = nil
                         title = new
                             .replacingOccurrences(of: "\r\n", with: " ")
                             .replacingOccurrences(of: "\n", with: singleReturn ? "" : " ")
@@ -551,7 +731,7 @@ struct ListWriter: View {
                         .foregroundStyle(.secondary)
                 }
                 Divider().opacity(0.6)
-                TextField("內容（選填，可用 @ 提到他人）", text: $text, axis: .vertical)
+                TextField("內容（選填，可用 @ 提到他人）", text: $text, selection: $textSelection, axis: .vertical)
                     .font(.body)
                     .focused($focused, equals: .body)
                     .accessibilityLabel("貼文內容")
@@ -578,16 +758,24 @@ struct ListWriter: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 if focused == .title {
-                    MentionBar(text: $title)
+                    MentionBar(text: $title, selection: $titleSelection, active: true)
                 } else {
-                    MentionBar(text: $text)
+                    MentionBar(text: $text, selection: $textSelection, active: focused == .body)
                 }
                 ComposeBar(
                     limit: 9,
                     photos: $photos,
                     uploading: $uploading,
                     keyboardVisible: focused != nil,
-                    dismissKeyboard: { focused = nil }
+                    dismissKeyboard: { focused = nil },
+                    onMention: {
+                        if focused == .title {
+                            insertMentionTrigger(text: &title, selection: &titleSelection)
+                        } else {
+                            focused = .body
+                            insertMentionTrigger(text: &text, selection: &textSelection)
+                        }
+                    }
                 )
             }
         }
@@ -624,6 +812,8 @@ struct EditPostView: View {
     @State private var uploading = false
     @State private var discarding = false
     @FocusState private var focused: Field?
+    @State private var titleSelection: TextSelection?
+    @State private var textSelection: TextSelection?
 
     private enum Field { case title, body }
 
@@ -689,7 +879,7 @@ struct EditPostView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(UIColor.secondarySystemBackground), in: .rect(cornerRadius: 12))
                     if !isReply {
-                        TextField("標題", text: $title, axis: .vertical)
+                        TextField("標題", text: $title, selection: $titleSelection, axis: .vertical)
                             .font(.title3.bold())
                             .lineLimit(1...4)
                             .submitLabel(.next)
@@ -697,6 +887,7 @@ struct EditPostView: View {
                             .onChange(of: title) { old, new in
                                 guard new.contains(where: { $0 == "\n" || $0 == "\r" }) else { return }
                                 let singleReturn = new.count == old.count + 1
+                                titleSelection = nil
                                 title = new
                                     .replacingOccurrences(of: "\r\n", with: " ")
                                     .replacingOccurrences(of: "\n", with: singleReturn ? "" : " ")
@@ -720,7 +911,7 @@ struct EditPostView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
                     }
-                    TextField(isReply ? "留言內容（可用 @ 提到他人）" : "內容（選填，可用 @ 提到他人）", text: $text, axis: .vertical)
+                    TextField(isReply ? "留言內容（可用 @ 提到他人）" : "內容（選填，可用 @ 提到他人）", text: $text, selection: $textSelection, axis: .vertical)
                         .font(.body)
                         .focused($focused, equals: .body)
                         .accessibilityLabel(isReply ? "留言內容" : "貼文內容")
@@ -745,18 +936,27 @@ struct EditPostView: View {
             .scrollDismissesKeyboard(.interactively)
             .dismissKeyboardOnTap()
             .safeAreaInset(edge: .bottom, spacing: 0) {
+                let mentionPostId = post.parentId != 0 ? post.parentId : post.id
                 VStack(spacing: 0) {
                     if focused == .title && !isReply {
-                        MentionBar(text: $title)
+                        MentionBar(text: $title, selection: $titleSelection, postId: mentionPostId, active: true)
                     } else {
-                        MentionBar(text: $text)
+                        MentionBar(text: $text, selection: $textSelection, postId: mentionPostId, active: focused == .body)
                     }
                     ComposeBar(
                         limit: isReply ? 1 : 9,
                         photos: $photos,
                         uploading: $uploading,
                         keyboardVisible: focused != nil,
-                        dismissKeyboard: { focused = nil }
+                        dismissKeyboard: { focused = nil },
+                        onMention: {
+                            if focused == .title && !isReply {
+                                insertMentionTrigger(text: &title, selection: &titleSelection)
+                            } else {
+                                focused = .body
+                                insertMentionTrigger(text: &text, selection: &textSelection)
+                            }
+                        }
                     )
                 }
             }

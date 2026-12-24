@@ -108,6 +108,7 @@ struct Post: Decodable, Identifiable {
     var muted: Bool?
     var isAuthor: Bool
     var authorReply: Box<Post>?
+    var ancestors: [Post]
 
     var publicCode: String { code.isEmpty ? String(id) : code }
 
@@ -115,7 +116,7 @@ struct Post: Decodable, Identifiable {
         case id, code, parentId, rootId, boardId, author, authorName, authorId, avatar
         case title, text, rootTitle, photos, mentions, createdAt, editedAt, state
         case removedRule, removedCode, rootRemovedRule, disputeNote, threadLocked, likes, replies
-        case liked, saved, muted, isAuthor, authorReply
+        case liked, saved, muted, isAuthor, authorReply, ancestors
     }
 
     init(from decoder: Decoder) throws {
@@ -149,6 +150,7 @@ struct Post: Decodable, Identifiable {
         muted = try c.decodeIfPresent(Bool.self, forKey: .muted)
         isAuthor = try c.decodeIfPresent(Bool.self, forKey: .isAuthor) ?? false
         authorReply = try c.decodeIfPresent(Box<Post>.self, forKey: .authorReply)
+        ancestors = try c.decodeIfPresent([Post].self, forKey: .ancestors) ?? []
     }
 }
 
@@ -288,8 +290,8 @@ extension Session {
         if path.last == .post(id) || path.last == .postLatest(id) {
             return
         }
-        if path.dropLast().last == .post(id) || path.dropLast().last == .postLatest(id) {
-            path.removeLast()
+        if let idx = path.lastIndex(where: { $0 == .post(id) || $0 == .postLatest(id) }) {
+            path.removeSubrange((idx + 1)...)
         } else {
             path.append(target)
         }
@@ -1507,10 +1509,14 @@ private struct ZoomableImage: UIViewRepresentable {
     }
 }
 
+enum ThreadLine {
+    case none, down, up, through
+}
+
 struct PostRow: View {
     let post: Post
     var origin: String?
-    var threaded = false
+    var threadLine: ThreadLine = .none
     var showRootContext = false
     @Environment(Session.self) private var session
     @Environment(\.openURL) private var openURL
@@ -1522,6 +1528,9 @@ struct PostRow: View {
     }
 
     var body: some View {
+        let topPad: CGFloat = compact ? 10 : 12
+        let connectsDown = threadLine == .down || threadLine == .through
+        let connectsUp = threadLine == .up || threadLine == .through
         HStack(alignment: .top, spacing: 10) {
             if post.state == "active", let handle = post.author {
                 Button {
@@ -1637,8 +1646,8 @@ struct PostRow: View {
                 }
             }
         }
-        .padding(.top, compact ? 10 : 12)
-        .padding(.bottom, threaded ? 2 : (compact ? 2 : 4))
+        .padding(.top, topPad)
+        .padding(.bottom, connectsDown ? 2 : (compact ? 2 : 4))
         .padding(.horizontal, 16)
         .contentShape(.rect)
         .onTapGesture {
@@ -1647,13 +1656,21 @@ struct PostRow: View {
             }
         }
         .background(alignment: .topLeading) {
-            if threaded {
-                Capsule()
-                    .fill(Color(UIColor.separator))
-                    .frame(width: 1.5)
-                    .padding(.top, 12 + Avatar.small + 4)
-                    .padding(.bottom, -8)
-                    .offset(x: 16 + Avatar.small / 2 - 0.75)
+            if connectsUp || connectsDown {
+                ZStack(alignment: .topLeading) {
+                    if connectsUp {
+                        Rectangle()
+                            .fill(Color(UIColor.separator))
+                            .frame(width: 1.5, height: max(0, topPad - 4))
+                    }
+                    if connectsDown {
+                        Rectangle()
+                            .fill(Color(UIColor.separator))
+                            .frame(width: 1.5)
+                            .padding(.top, topPad + Avatar.small + 4)
+                    }
+                }
+                .offset(x: 16 + Avatar.small / 2 - 0.75)
             }
         }
         .modifier(PostMenuModifier(post: post, action: $menuAction))
@@ -2062,6 +2079,9 @@ struct PostView: View {
     @State private var showEdits = false
     @State private var menuAction: PostMenuAction?
     @State private var loadedKey = ""
+    @State private var ancestorIds: [Int] = []
+    @State private var ancestorsExpanded = false
+    @State private var scrolledToFocus = false
 
     init(id: Int, initialOrder: ReplyOrder? = nil) {
         self.id = id
@@ -2074,12 +2094,36 @@ struct PostView: View {
     }
     private var activeOrder: ReplyOrder { order ?? defaultOrder }
 
-    private var origin: String? {
-        var top = session.posts[id]
-        while let up = session.posts[top?.parentId ?? 0] {
-            top = up
+    private var displayedAncestors: [Int] {
+        if !ancestorIds.isEmpty { return ancestorIds }
+        var chain: [Int] = []
+        var cur = session.posts[id]?.parentId ?? 0
+        var seen: Set<Int> = [id]
+        while cur != 0, !seen.contains(cur), let up = session.posts[cur] {
+            seen.insert(cur)
+            chain.append(cur)
+            cur = up.parentId
         }
-        return top?.parentId == 0 ? top?.author : nil
+        return chain.reversed()
+    }
+
+    private var ancestorsReady: Bool {
+        guard let post = session.posts[id], post.parentId != 0 else { return false }
+        if !ancestorIds.isEmpty { return true }
+        if let first = displayedAncestors.first, session.posts[first]?.parentId == 0 {
+            return true
+        }
+        return false
+    }
+
+    private var origin: String? {
+        if let first = displayedAncestors.first, let root = session.posts[first], root.parentId == 0 {
+            return root.author
+        }
+        if let post = session.posts[id], post.parentId == 0 {
+            return post.author
+        }
+        return nil
     }
 
     private func repliesEndpoint(for replyOrder: ReplyOrder) -> String {
@@ -2107,38 +2151,51 @@ struct PostView: View {
 
     var body: some View {
         let visibleReplies = replies.filter { !session.deletedReplyIds.contains($0) }
-        List {
-            Group {
-                if let post = session.posts[id] {
-                    VStack(spacing: 0) {
-                        if post.parentId != 0, post.rootId != 0, post.rootId != post.parentId {
+        let ancestors = displayedAncestors.compactMap { session.posts[$0] }
+        let collapseAncestors = ancestors.count > 3 && !ancestorsExpanded
+        ScrollViewReader { proxy in
+            List {
+                Group {
+                    if let post = session.posts[id] {
+                        if collapseAncestors, let root = ancestors.first, let parent = ancestors.last {
+                            PostRow(post: root, origin: origin, threadLine: .down)
+                                .id("anc-\(root.id)")
                             Button {
-                                session.open(post.rootId)
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(.post)
-                                        .font(.caption)
-                                        .accessibilityHidden(true)
-                                    Text(post.rootTitle.isEmpty ? "查看原貼文" : "查看原貼文：\(post.rootTitle)")
-                                        .font(.caption.weight(.medium))
-                                        .lineLimit(1)
-                                    Spacer(minLength: 0)
-                                    Image(.chevronRight)
-                                        .font(.caption2)
-                                        .accessibilityHidden(true)
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    ancestorsExpanded = true
                                 }
-                                .foregroundStyle(Color.skyInk)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
-                                .contentShape(.rect)
+                            } label: {
+                                Text("展開中間 \(ancestors.count - 2) 則回覆")
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(Color.skyInk)
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                    .padding(.leading, 16 + Avatar.small + 10)
+                                    .padding(.trailing, 16)
+                                    .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
-                            Divider()
+                            .background {
+                                Canvas { ctx, size in
+                                    let x = 16 + Avatar.small / 2
+                                    var p = Path()
+                                    p.move(to: CGPoint(x: x, y: 2))
+                                    p.addLine(to: CGPoint(x: x, y: size.height - 2))
+                                    ctx.stroke(p, with: .color(Color(UIColor.separator)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [3, 4]))
+                                }
+                                .allowsHitTesting(false)
+                            }
+                            .id("anc-collapsed")
+                            PostRow(post: parent, origin: origin, threadLine: .through)
+                                .id("anc-\(parent.id)")
+                        } else {
+                            ForEach(Array(ancestors.enumerated()), id: \.element.id) { idx, anc in
+                                PostRow(post: anc, origin: origin, threadLine: idx == 0 ? .down : .through)
+                                    .id("anc-\(anc.id)")
+                            }
                         }
-                        if let parent = session.posts[post.parentId] {
-                            PostRow(post: parent, origin: origin, threaded: true)
-                        }
-                        VStack(alignment: .leading, spacing: 0) {
+
+                        VStack(spacing: 0) {
+                            VStack(alignment: .leading, spacing: 0) {
                             HStack(spacing: 10) {
                                 if post.state == "active", let handle = post.author {
                                     Button {
@@ -2323,9 +2380,18 @@ struct PostView: View {
                         .padding(.top, 12)
                         .padding(.bottom, 10)
                         .padding(.horizontal, 16)
+                        .background(alignment: .topLeading) {
+                            if !ancestors.isEmpty {
+                                Rectangle()
+                                    .fill(Color(UIColor.separator))
+                                    .frame(width: 1.5, height: 8)
+                                    .offset(x: 16 + Avatar.small / 2 - 0.75)
+                            }
+                        }
                         .modifier(PostMenuModifier(post: post, action: $menuAction, allowContextMenu: false))
                         Divider()
                     }
+                    .id("focus")
 
                     VStack(spacing: 0) {
                         HStack {
@@ -2362,9 +2428,9 @@ struct PostView: View {
                             let rawAnswer = reply.authorReply.map { session.posts[$0.value.id] ?? $0.value }
                             let answer = rawAnswer.flatMap { session.deletedReplyIds.contains($0.id) ? nil : $0 }
                             VStack(spacing: 0) {
-                                PostRow(post: reply, origin: origin, threaded: answer != nil)
+                                PostRow(post: reply, origin: origin, threadLine: answer != nil ? .down : .none)
                                 if let answer {
-                                    PostRow(post: answer, origin: origin)
+                                    PostRow(post: answer, origin: origin, threadLine: .up)
                                     if reply.replies > 1 {
                                         Button {
                                             session.open(reply.id)
@@ -2484,10 +2550,18 @@ struct PostView: View {
         .task(id: "\(session.account?.handle ?? "") \(order?.api ?? "default")") {
             let key = "\(session.account?.handle ?? "") \(order?.api ?? "default")"
             let missingCache = session.posts[id] == nil
+                || ancestorIds.contains { session.posts[$0] == nil }
                 || replies.contains { session.posts[$0] == nil && !session.deletedReplyIds.contains($0) }
             if loadedKey != key || missingCache {
                 await reload()
             }
+        }
+        .task(id: ancestorsReady) {
+            guard ancestorsReady, !scrolledToFocus else { return }
+            try? await Task.sleep(for: .milliseconds(30))
+            guard !Task.isCancelled else { return }
+            proxy.scrollTo("focus", anchor: UnitPoint(x: 0.5, y: 0.14))
+            scrolledToFocus = true
         }
         .sheet(item: $replying) { target in
             ComposeView(replyingTo: target) { new in
@@ -2509,6 +2583,7 @@ struct PostView: View {
             showEdits = false
             menuAction = nil
         }
+        }
     }
 
     private func reply(to post: Post) {
@@ -2522,11 +2597,19 @@ struct PostView: View {
         postFailed = false
         moreFailed = false
         if let post: Post = try? await session.fetchQuiet("GET", "/api/forum/posts/\(id)") {
-            session.posts[id] = post
-            if post.parentId != 0, session.posts[post.parentId] == nil,
-               let parent: Post = try? await session.fetchQuiet("GET", "/api/forum/posts/\(post.parentId)") {
-                session.posts[parent.id] = parent
+            for anc in post.ancestors {
+                var updated = anc
+                if updated.authorReply == nil {
+                    updated.authorReply = session.posts[anc.id]?.authorReply
+                }
+                session.posts[anc.id] = updated
             }
+            var updatedPost = post
+            if updatedPost.authorReply == nil {
+                updatedPost.authorReply = session.posts[id]?.authorReply
+            }
+            session.posts[id] = updatedPost
+            ancestorIds = post.ancestors.map(\.id)
         } else if session.posts[id] == nil {
             postFailed = true
             return
@@ -2575,6 +2658,7 @@ struct ComposeView: View {
     @State private var uploading = false
     @State private var discarding = false
     @FocusState private var focused: Bool
+    @State private var selection: TextSelection?
 
     init(replyingTo: Post, initialText: String = "", initialPhotos: [Photo] = [], done: @escaping (Post) -> Void) {
         self.replyingTo = replyingTo
@@ -2627,7 +2711,7 @@ struct ComposeView: View {
                     }
                     .foregroundStyle(.secondary)
                     Divider().opacity(0.6)
-                    TextField("寫下你的回覆（可用 @ 提到他人）", text: $text, axis: .vertical)
+                    TextField("寫下你的回覆（可用 @ 提到他人）", text: $text, selection: $selection, axis: .vertical)
                         .font(.body)
                         .focused($focused)
                         .accessibilityLabel("回覆內容")
@@ -2653,13 +2737,17 @@ struct ComposeView: View {
             .dismissKeyboardOnTap()
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
-                    MentionBar(text: $text)
+                    MentionBar(text: $text, selection: $selection, postId: replyingTo.id, active: focused)
                     ComposeBar(
                         limit: 1,
                         photos: $photos,
                         uploading: $uploading,
                         keyboardVisible: focused,
-                        dismissKeyboard: { focused = false }
+                        dismissKeyboard: { focused = false },
+                        onMention: {
+                            focused = true
+                            insertMentionTrigger(text: &text, selection: &selection)
+                        }
                     )
                 }
             }
@@ -3009,6 +3097,10 @@ struct ProfileView: View {
                             UIPasteboard.general.string = profileURL.absoluteString
                             session.showToast("已拷貝連結")
                         }
+                        Button("拷貝帳號", image: .copy) {
+                            UIPasteboard.general.string = "@\(profile.handle)"
+                            session.showToast("已拷貝帳號")
+                        }
                         Divider()
                         if session.account == nil {
                             Button("檢舉個人檔案", image: .flag) { session.path.append(.login) }
@@ -3096,19 +3188,33 @@ struct ProfileView: View {
                             .lineLimit(2)
                             .accessibilityAddTraits(.isHeader)
                         handleLine(
-                            Text("@\(summary.handle)")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1),
+                            Button {
+                                UIPasteboard.general.string = "@\(summary.handle)"
+                                session.showToast("已拷貝帳號")
+                            } label: {
+                                Text("@\(summary.handle)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("點一下拷貝帳號"),
                             verified: summary.verified
                         )
                     } else {
                         handleLine(
-                            Text("@\(summary.handle)")
-                                .font(.title3.bold())
-                                .foregroundStyle(Color.ink)
-                                .lineLimit(1)
-                                .accessibilityAddTraits(.isHeader),
+                            Button {
+                                UIPasteboard.general.string = "@\(summary.handle)"
+                                session.showToast("已拷貝帳號")
+                            } label: {
+                                Text("@\(summary.handle)")
+                                    .font(.title3.bold())
+                                    .foregroundStyle(Color.ink)
+                                    .lineLimit(1)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("點一下拷貝帳號"),
                             verified: summary.verified
                         )
                     }

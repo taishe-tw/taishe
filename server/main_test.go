@@ -60,10 +60,10 @@ var loose = caps{
 	repliesPerMin:     1000,
 	editsPerHour:      1000,
 	likesPerMin:       1000,
-	editGrace:        5 * time.Minute,
-	deleteCooldown:   30 * 24 * time.Hour,
-	appealWindow:     14 * 24 * time.Hour,
-	legalHoldDays:    180,
+	editGrace:         5 * time.Minute,
+	deleteCooldown:    30 * 24 * time.Hour,
+	appealWindow:      14 * 24 * time.Hour,
+	legalHoldDays:     180,
 }
 
 var (
@@ -2874,6 +2874,164 @@ func TestLegalGovernanceFixesAndBanDeleted(t *testing.T) {
 	}
 }
 
+func TestMentionSearchAndThreadAncestors(t *testing.T) {
+	srv, db := testServer(t, loose)
+	opTok, _ := signUp(t, srv, "anc_op")
+	aTok, _ := signUp(t, srv, "anc_mid_a")
+	bTok, _ := signUp(t, srv, "anc_mid_b")
+	cTok, _ := signUp(t, srv, "anc_leaf")
+	outTok, _ := signUp(t, srv, "anc_out")
+	optOutTok, _ := signUp(t, srv, "anc_optout")
+	_ = outTok
 
+	request(t, "PATCH", srv.URL+"/api/me", opTok, map[string]any{"display_name": "許煜廷"})
+	request(t, "PATCH", srv.URL+"/api/me", aTok, map[string]any{"display_name": "林小明"})
+	request(t, "PATCH", srv.URL+"/api/me", bTok, map[string]any{"display_name": "王大明"})
+	request(t, "PATCH", srv.URL+"/api/me", outTok, map[string]any{"display_name": "陳小明"})
+	request(t, "PATCH", srv.URL+"/api/me", optOutTok, map[string]any{"display_name": "隱形光光", "allow_mentions": false})
 
+	// 1. 建五層討論串：root -> r1 -> r2 -> r3 -> r4，並讓 optOut 也在串裡留言
+	_, root := request(t, "POST", srv.URL+"/api/forum/posts", opTok, map[string]any{"board_id": 3, "title": "源頭主貼文", "text": "第一層內容"})
+	rootID := int64(root["id"].(float64))
+	_, r1 := request(t, "POST", srv.URL+fmt.Sprintf("/api/forum/posts/%d/replies", rootID), aTok, map[string]any{"text": "第二層回覆"})
+	r1ID := int64(r1["id"].(float64))
+	_, _ = request(t, "POST", srv.URL+fmt.Sprintf("/api/forum/posts/%d/replies", rootID), optOutTok, map[string]any{"text": "不給提到的人"})
+	_, r2 := request(t, "POST", srv.URL+fmt.Sprintf("/api/forum/posts/%d/replies", r1ID), bTok, map[string]any{"text": "第三層回覆"})
+	r2ID := int64(r2["id"].(float64))
+	_, r3 := request(t, "POST", srv.URL+fmt.Sprintf("/api/forum/posts/%d/replies", r2ID), opTok, map[string]any{"text": "第四層作者回覆"})
+	r3ID := int64(r3["id"].(float64))
+	_, r4 := request(t, "POST", srv.URL+fmt.Sprintf("/api/forum/posts/%d/replies", r3ID), cTok, map[string]any{"text": "第五層葉子回覆"})
+	r4ID := int64(r4["id"].(float64))
+	r4Code := r4["code"].(string)
+	r2Code := r2["code"].(string)
 
+	// 2. 新貼文空查詢不可列舉全站用戶
+	if code, hits := requestList(t, "GET", srv.URL+"/api/mentions?q=", cTok); code != 200 || len(hits) != 0 {
+		t.Fatalf("empty mention query without post_id: want [], got %d %v", code, hits)
+	}
+
+	// 3. 回覆 r2 時空查詢優先列直接回覆對象 (b) -> 原貼文作者 (op) -> 其餘成員 (a)，不含自己與 allow_mentions=0
+	_, threadHits := requestList(t, "GET", fmt.Sprintf("%s/api/mentions?q=&post_id=%d", srv.URL, r2ID), cTok)
+	if len(threadHits) != 3 ||
+		threadHits[0]["handle"] != "anc_mid_b" ||
+		threadHits[1]["handle"] != "anc_op" ||
+		threadHits[2]["handle"] != "anc_mid_a" {
+		t.Fatalf("thread mention priority mismatch: %v", threadHits)
+	}
+
+	// 3b. 同串空查詢尊重單向封鎖：c 封鎖 a 後不見 a，b 封鎖 c 後 c 仍看得到 b
+	aID := userID(t, srv, aTok)
+	cID := userID(t, srv, cTok)
+	request(t, "PUT", fmt.Sprintf("%s/api/blocks/%d", srv.URL, aID), cTok, nil)
+	request(t, "PUT", fmt.Sprintf("%s/api/blocks/%d", srv.URL, cID), bTok, nil)
+	_, blockedThreadHits := requestList(t, "GET", fmt.Sprintf("%s/api/mentions?q=&post_id=%d", srv.URL, r2ID), cTok)
+	if len(blockedThreadHits) != 2 || blockedThreadHits[0]["handle"] != "anc_mid_b" || blockedThreadHits[1]["handle"] != "anc_op" {
+		t.Fatalf("thread mention one-way block mismatch: %v", blockedThreadHits)
+	}
+
+	// 4. 中間字包含比對：中文「煜廷」搜到「許煜廷」；關閉 @ 的「隱形光光」搜「光光」仍不可出現；「小明」同串優先
+	_, cnHits := requestList(t, "GET", srv.URL+"/api/mentions?q="+url.QueryEscape("煜廷"), cTok)
+	if len(cnHits) != 1 || cnHits[0]["handle"] != "anc_op" {
+		t.Fatalf("substring Chinese display name search failed: %v", cnHits)
+	}
+	if _, optOutHits := requestList(t, "GET", srv.URL+"/api/mentions?q="+url.QueryEscape("光光"), cTok); len(optOutHits) != 0 {
+		t.Fatalf("allow_mentions=0 leaked in substring search: %v", optOutHits)
+	}
+	// 解除 c 對 a 的封鎖後驗證同串排序優先於站外陳小明
+	request(t, "DELETE", fmt.Sprintf("%s/api/blocks/%d", srv.URL, aID), cTok, nil)
+	_, boostHits := requestList(t, "GET", fmt.Sprintf("%s/api/mentions?q=%s&post_id=%d", srv.URL, url.QueryEscape("小明"), r2ID), cTok)
+	if len(boostHits) < 2 || boostHits[0]["handle"] != "anc_mid_a" || boostHits[1]["handle"] != "anc_out" {
+		t.Fatalf("thread participant boost failed: %v", boostHits)
+	}
+
+	// 5. 祖先鏈 API：主貼文無 ancestors；第 5 層完整依序回傳 [root, r1, r2, r3]
+	_, gotRoot := request(t, "GET", fmt.Sprintf("%s/api/forum/posts/%d", srv.URL, rootID), cTok, nil)
+	if _, has := gotRoot["ancestors"]; has {
+		t.Fatalf("root post should omit ancestors: %v", gotRoot["ancestors"])
+	}
+	_, gotR4 := request(t, "GET", fmt.Sprintf("%s/api/forum/posts/%d", srv.URL, r4ID), cTok, nil)
+	ancs, ok := gotR4["ancestors"].([]any)
+	if !ok || len(ancs) != 4 {
+		t.Fatalf("r4 want 4 ancestors, got: %v", gotR4["ancestors"])
+	}
+	wantIDs := []int64{rootID, r1ID, r2ID, r3ID}
+	for i, want := range wantIDs {
+		gotID := int64(ancs[i].(map[string]any)["id"].(float64))
+		if gotID != want {
+			t.Fatalf("ancestor[%d]: want %d, got %d", i, want, gotID)
+		}
+	}
+
+	// 6. 網頁版 /p/{code}：2 個祖先全展開、4 個祖先摺疊中間 2 則回覆，不再顯示「查看原貼文」
+	resp2, err := http.Get(srv.URL + "/p/" + r2Code)
+	if err != nil {
+		t.Fatalf("web r2: %v", err)
+	}
+	body2Bytes, _ := io.ReadAll(resp2.Body)
+	resp2.Body.Close()
+	body2 := string(body2Bytes)
+	if strings.Contains(body2, "查看原貼文") || !strings.Contains(body2, "源頭主貼文") || !strings.Contains(body2, "第二層回覆") || strings.Contains(body2, `<details class="up-more">`) {
+		t.Fatalf("web r2 ancestor chain unexpected: %s", body2)
+	}
+
+	resp4, err := http.Get(srv.URL + "/p/" + r4Code)
+	if err != nil {
+		t.Fatalf("web r4: %v", err)
+	}
+	body4Bytes, _ := io.ReadAll(resp4.Body)
+	resp4.Body.Close()
+	body4 := string(body4Bytes)
+	if strings.Contains(body4, "查看原貼文") || !strings.Contains(body4, "展開中間 2 則回覆") || !strings.Contains(body4, "源頭主貼文") || !strings.Contains(body4, "第四層作者回覆") {
+		t.Fatalf("web r4 collapsed ancestor chain unexpected: %s", body4)
+	}
+
+	// 7. 刪除、封鎖、下架、暫時隱藏、停權祖先皆保留空殼並清空原文與作者
+	request(t, "PUT", fmt.Sprintf("%s/api/blocks/%d", srv.URL, aID), cTok, nil)
+	if code, _ := request(t, "DELETE", fmt.Sprintf("%s/api/forum/posts/%d", srv.URL, r2ID), bTok, nil); code != 204 {
+		t.Fatalf("delete r2: %d", code)
+	}
+	ts := time.Now().UTC().Format(time.RFC3339)
+	_, _ = db.Exec(`UPDATE forum_posts SET hidden_at = ? WHERE id = ?`, ts, r3ID)
+	_, gotR4Shells := request(t, "GET", fmt.Sprintf("%s/api/forum/posts/%d", srv.URL, r4ID), cTok, nil)
+	shells := gotR4Shells["ancestors"].([]any)
+	wantStates := []string{"active", "blocked", "deleted", "hidden"}
+	for i, wantSt := range wantStates {
+		item := shells[i].(map[string]any)
+		if item["state"] != wantSt {
+			t.Fatalf("shell[%d] state: want %s, got %v", i, wantSt, item["state"])
+		}
+		if wantSt != "active" && (item["text"] != "" || item["author"] != nil) {
+			t.Fatalf("shell[%d] leaked text or author: %v", i, item)
+		}
+	}
+	// 下架與停權祖先亦清空
+	_, _ = db.Exec(`UPDATE forum_posts SET hidden_at = NULL, removed_at = ?, removed_rule = '規則 1' WHERE id = ?`, ts, r3ID)
+	_, _ = db.Exec(`UPDATE users SET suspended_at = ? WHERE id = ?`, ts, aID)
+	_, gotR4Mod := request(t, "GET", fmt.Sprintf("%s/api/forum/posts/%d", srv.URL, r4ID), cTok, nil)
+	modShells := gotR4Mod["ancestors"].([]any)
+	if modShells[1].(map[string]any)["state"] != "suspended" || modShells[1].(map[string]any)["text"] != "" || modShells[1].(map[string]any)["author"] != nil {
+		t.Fatalf("suspended ancestor shell mismatch: %v", modShells[1])
+	}
+	if modShells[3].(map[string]any)["state"] != "removed" || modShells[3].(map[string]any)["text"] != "" || modShells[3].(map[string]any)["author"] != nil {
+		t.Fatalf("removed ancestor shell mismatch: %v", modShells[3])
+	}
+
+	// 8. 超過 100 層仍保底將主貼文置於 ancestors[0]
+	_, deepRoot := request(t, "POST", srv.URL+"/api/forum/posts", opTok, map[string]any{"board_id": 3, "title": "超深串源頭", "text": "開始"})
+	deepRootID := int64(deepRoot["id"].(float64))
+	prevID := deepRootID
+	opID := userID(t, srv, opTok)
+	for i := 1; i <= 105; i++ {
+		res, err := db.Exec(`INSERT INTO forum_posts (code, board_id, parent_id, root_id, author_id, text, created_at) VALUES (?, 3, ?, ?, ?, ?, ?)`,
+			fmt.Sprintf("dp%06d", i), prevID, deepRootID, opID, fmt.Sprintf("第 %d 層", i), ts)
+		if err != nil {
+			t.Fatalf("insert deep %d: %v", i, err)
+		}
+		prevID, _ = res.LastInsertId()
+	}
+	_, gotDeep := request(t, "GET", fmt.Sprintf("%s/api/forum/posts/%d", srv.URL, prevID), cTok, nil)
+	deepAncs := gotDeep["ancestors"].([]any)
+	if len(deepAncs) != 101 || int64(deepAncs[0].(map[string]any)["id"].(float64)) != deepRootID {
+		t.Fatalf("deep >100 ancestors: want len 101 starting at root %d, got len %d first=%v", deepRootID, len(deepAncs), deepAncs[0])
+	}
+}

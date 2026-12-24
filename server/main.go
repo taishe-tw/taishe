@@ -310,25 +310,25 @@ func (s *server) health(w http.ResponseWriter, r *http.Request) {
 }
 
 type account struct {
-	ID            int64  `json:"id"`
-	Handle        string `json:"handle"`
-	DisplayName   string `json:"display_name"`
-	Bio           string `json:"bio"`
-	Avatar        string `json:"avatar"`
-	Verified      bool   `json:"verified"`
-	VerifiedAs    string `json:"verified_as,omitempty"`
+	ID                  int64  `json:"id"`
+	Handle              string `json:"handle"`
+	DisplayName         string `json:"display_name"`
+	Bio                 string `json:"bio"`
+	Avatar              string `json:"avatar"`
+	Verified            bool   `json:"verified"`
+	VerifiedAs          string `json:"verified_as,omitempty"`
 	CreatedAt           string `json:"created_at,omitempty"`
 	MutedUntil          string `json:"muted_until,omitempty"`
 	HandleResetRequired bool   `json:"handle_reset_required,omitempty"`
 	AllowMentions       bool   `json:"allow_mentions"`
-	NotifyReply   bool   `json:"notify_reply"`
-	NotifyMention bool   `json:"notify_mention"`
-	NotifyLike    bool   `json:"notify_like"`
-	NotifyReport  bool   `json:"notify_report"`
+	NotifyReply         bool   `json:"notify_reply"`
+	NotifyMention       bool   `json:"notify_mention"`
+	NotifyLike          bool   `json:"notify_like"`
+	NotifyReport        bool   `json:"notify_report"`
 }
 
 var (
-	handleRe  = regexp.MustCompile(`^[a-z0-9_]{3,20}$`)
+	handleRe        = regexp.MustCompile(`^[a-z0-9_]{3,20}$`)
 	reservedHandles = map[string]bool{
 		"admin": true, "administrator": true, "taishe": true, "official": true,
 		"support": true, "system": true, "security": true, "staff": true,
@@ -2522,7 +2522,9 @@ func der(b []byte, depth int) ([]byte, []byte, error) {
 
 const sessionLifetime = 90 * 24 * time.Hour
 
-func createSession(exec interface{ Exec(string, ...any) (sql.Result, error) }, user int64) (string, error) {
+func createSession(exec interface {
+	Exec(string, ...any) (sql.Result, error)
+}, user int64) (string, error) {
 	_, _ = exec.Exec(`DELETE FROM sessions WHERE expires_at <= ?`, now())
 	token := randomHex(32)
 	_, err := exec.Exec(`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)`,
@@ -2582,6 +2584,18 @@ func (s *server) findMentions(w http.ResponseWriter, r *http.Request, user int64
 		return
 	}
 	q := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q"))), "@")
+	postID, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("post_id")), 10, 64)
+	var rootID int64
+	if postID > 0 {
+		var rID int64
+		if err := s.db.QueryRow(`SELECT COALESCE(root_id, 0) FROM forum_posts WHERE id = ?`, postID).Scan(&rID); err == nil {
+			if rID == 0 {
+				rootID = postID
+			} else {
+				rootID = rID
+			}
+		}
+	}
 	type hit struct {
 		ID          int64  `json:"id"`
 		Handle      string `json:"handle"`
@@ -2589,18 +2603,45 @@ func (s *server) findMentions(w http.ResponseWriter, r *http.Request, user int64
 		Avatar      string `json:"avatar"`
 	}
 	found := []hit{}
+	var rows *sql.Rows
+	var err error
 	if q != "" {
-		prefix := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
-		rows, err := s.db.Query(`SELECT u.id, u.handle, u.display_name, u.avatar FROM users u
+		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q)
+		prefix := escaped + "%"
+		contains := "%" + escaped + "%"
+		rows, err = s.db.Query(`WITH thread_authors(author_id) AS (
+				SELECT DISTINCT author_id FROM forum_posts
+				WHERE ?5 > 0 AND (id = ?5 OR root_id = ?5) AND author_id IS NOT NULL
+					AND deleted_at IS NULL AND removed_at IS NULL AND hidden_at IS NULL
+			)
+			SELECT u.id, u.handle, u.display_name, u.avatar FROM users u
 			WHERE u.suspended_at IS NULL AND u.allow_mentions = 1 AND u.id != ?1
 				AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ?1 AND b.target_id = u.id)
 				AND (u.handle LIKE ?2 ESCAPE '\' OR lower(u.display_name) LIKE ?2 ESCAPE '\')
-			ORDER BY u.handle = ?3 DESC, u.handle LIMIT 8`, user, prefix, q)
-		if err != nil {
-			log.Printf("find mentions: %v", err)
-			writeError(w, http.StatusInternalServerError, "無法搜尋帳號，請稍後再試。")
-			return
-		}
+			ORDER BY u.handle = ?3 DESC,
+				(u.id IN (SELECT author_id FROM thread_authors)) DESC,
+				(u.handle LIKE ?4 ESCAPE '\' OR lower(u.display_name) LIKE ?4 ESCAPE '\') DESC,
+				u.handle
+			LIMIT 8`, user, contains, q, prefix, rootID)
+	} else if rootID > 0 {
+		rows, err = s.db.Query(`SELECT u.id, u.handle, u.display_name, u.avatar
+			FROM forum_posts fp
+			JOIN users u ON u.id = fp.author_id
+			WHERE (fp.id = ?2 OR fp.root_id = ?2)
+				AND fp.deleted_at IS NULL AND fp.removed_at IS NULL AND fp.hidden_at IS NULL
+				AND u.suspended_at IS NULL AND u.allow_mentions = 1 AND u.id != ?1
+				AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ?1 AND b.target_id = u.id)
+			GROUP BY u.id
+			ORDER BY MAX(CASE WHEN fp.id = ?3 THEN 2 WHEN fp.id = ?2 THEN 1 ELSE 0 END) DESC,
+				MAX(fp.id) DESC
+			LIMIT 8`, user, rootID, postID)
+	}
+	if err != nil {
+		log.Printf("find mentions: %v", err)
+		writeError(w, http.StatusInternalServerError, "無法搜尋帳號，請稍後再試。")
+		return
+	}
+	if rows != nil {
 		defer rows.Close()
 		for rows.Next() {
 			var h hit
@@ -2807,6 +2848,7 @@ type forumPost struct {
 	Muted           bool         `json:"muted,omitempty"`
 	IsAuthor        bool         `json:"is_author,omitempty"`
 	AuthorReply     *forumPost   `json:"author_reply,omitempty"`
+	Ancestors       []forumPost  `json:"ancestors,omitempty"`
 }
 
 type forumBoard struct {
@@ -3245,6 +3287,33 @@ func (s *server) forumHideBoard(w http.ResponseWriter, r *http.Request, user int
 
 var postCodeRe = regexp.MustCompile(`^[a-z0-9]{4,16}$`)
 
+func (s *server) readAncestors(viewer, postID, rootID int64) []forumPost {
+	const q = `WITH RECURSIVE chain(id, depth) AS (
+		SELECT parent_id, 1 FROM forum_posts WHERE id = ?2 AND parent_id IS NOT NULL
+		UNION ALL
+		SELECT f.parent_id, c.depth + 1 FROM chain c JOIN forum_posts f ON f.id = c.id
+		WHERE f.parent_id IS NOT NULL AND c.depth < 100
+	) ` + forumColumns + forumFrom + ` JOIN chain c ON c.id = p.id ORDER BY c.depth DESC`
+	rows, err := s.db.Query(q, viewer, postID)
+	if err != nil {
+		log.Printf("read ancestors: %v", err)
+		return nil
+	}
+	defer rows.Close()
+	var list []forumPost
+	for rows.Next() {
+		if a, err := scanForum(rows); err == nil {
+			list = append(list, a)
+		}
+	}
+	if len(list) > 0 && list[0].ParentID != 0 && rootID != 0 && list[0].ID != rootID {
+		if root, err := scanForum(s.db.QueryRow(forumColumns+forumFrom+` WHERE p.id = ?2`, viewer, rootID)); err == nil {
+			list = append([]forumPost{root}, list...)
+		}
+	}
+	return list
+}
+
 func (s *server) forumPost(w http.ResponseWriter, r *http.Request, viewer int64) {
 	raw := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
 	var p forumPost
@@ -3267,9 +3336,19 @@ func (s *server) forumPost(w http.ResponseWriter, r *http.Request, viewer int64)
 		writeError(w, http.StatusNotFound, "找不到這篇貼文。")
 		return
 	}
-	list := []forumPost{p}
-	s.fillForum(list)
-	writeJSON(w, http.StatusOK, list[0])
+	var ancestors []forumPost
+	if p.ParentID != 0 {
+		ancestors = s.readAncestors(viewer, p.ID, p.RootID)
+	}
+	all := make([]forumPost, 0, 1+len(ancestors))
+	all = append(all, p)
+	all = append(all, ancestors...)
+	s.fillForum(all)
+	p = all[0]
+	if len(all) > 1 {
+		p.Ancestors = all[1:]
+	}
+	writeJSON(w, http.StatusOK, p)
 }
 
 // 底下無子回覆的已刪、停權或已封鎖留言直接隱藏；遭平台下架、暫時隱藏或底下還有回覆的空殼保留
@@ -5331,9 +5410,9 @@ func (a *apns) send(token string, sandbox bool, payload []byte) bool {
 var templates embed.FS
 
 var (
-	webList  = webPage("list.html")
-	webPost  = webPage("post.html")
-	webUser  = webPage("user.html")
+	webList      = webPage("list.html")
+	webPost      = webPage("post.html")
+	webUser      = webPage("user.html")
 	webLog       = sitePage("log.html")
 	webOpen      = sitePage("open.html")
 	webSiteError = sitePage("site-error.html")
@@ -5411,39 +5490,42 @@ type webUserProfile struct {
 }
 
 type webView struct {
-	Title       string
-	Description string
-	AppStoreURL string
-	OGType      string
-	OGTitle     string
-	MetaDesc    string
-	OGImage     string
-	Canonical   string
-	Boards      []forumBoard
-	BoardNames  map[int64]string
-	BoardSlugs  map[int64]string
-	BoardName   string
-	BoardSlug   string
-	Here        int64
-	Sort        string
-	Window      string
-	BasePath    string
-	Post        forumPost
-	Parent      *forumPost
-	Edits       []forumEditRecord
-	Posts       []forumPost
-	User        *webUserProfile
-	UserTab     string
-	Logs        []webLogEntry
-	LogTotal    int
-	LogOverturn int
-	CaseFilter  string
-	Open        *webOpenStats
-	Next         string
-	FirstPage    bool
-	Empty        string
-	Message      string
-	NoticeScript template.JS
+	Title          string
+	Description    string
+	AppStoreURL    string
+	OGType         string
+	OGTitle        string
+	MetaDesc       string
+	OGImage        string
+	Canonical      string
+	Boards         []forumBoard
+	BoardNames     map[int64]string
+	BoardSlugs     map[int64]string
+	BoardName      string
+	BoardSlug      string
+	Here           int64
+	Sort           string
+	Window         string
+	BasePath       string
+	Post           forumPost
+	Ancestors      []forumPost
+	AncestorRoot   *forumPost
+	AncestorsMid   []forumPost
+	AncestorParent *forumPost
+	Edits          []forumEditRecord
+	Posts          []forumPost
+	User           *webUserProfile
+	UserTab        string
+	Logs           []webLogEntry
+	LogTotal       int
+	LogOverturn    int
+	CaseFilter     string
+	Open           *webOpenStats
+	Next           string
+	FirstPage      bool
+	Empty          string
+	Message        string
+	NoticeScript   template.JS
 }
 
 const webNoticeScript = `try{if(!localStorage.getItem("notice")){localStorage.setItem("notice","1");document.documentElement.classList.add("notice")}}catch{}addEventListener("click",function(e){if(e.target.closest&&e.target.closest("[data-close-notice]"))document.documentElement.classList.remove("notice")})`
@@ -5834,9 +5916,16 @@ func (s *server) webPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := p.ID
-	list := []forumPost{p}
-	s.fillForum(list)
-	p = list[0]
+	var ancestors []forumPost
+	if p.ParentID != 0 {
+		ancestors = s.readAncestors(0, id, p.RootID)
+	}
+	all := make([]forumPost, 0, 1+len(ancestors))
+	all = append(all, p)
+	all = append(all, ancestors...)
+	s.fillForum(all)
+	p = all[0]
+	ancestors = all[1:]
 	var boardName, boardSlug string
 	_ = s.db.QueryRow(`SELECT name, slug FROM forum_boards WHERE id = ?`, p.BoardID).Scan(&boardName, &boardSlug)
 
@@ -5849,10 +5938,12 @@ func (s *server) webPost(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.ParentID != 0 {
 		v.Title = "回覆串"
-		if parent, err := scanForum(s.db.QueryRow(forumColumns+forumFrom+` WHERE p.id = ?2`, 0, p.ParentID)); err == nil {
-			pl := []forumPost{parent}
-			s.fillForum(pl)
-			v.Parent = &pl[0]
+		if len(ancestors) > 3 {
+			v.AncestorRoot = &ancestors[0]
+			v.AncestorsMid = ancestors[1 : len(ancestors)-1]
+			v.AncestorParent = &ancestors[len(ancestors)-1]
+		} else {
+			v.Ancestors = ancestors
 		}
 	}
 	if p.State == "active" {
