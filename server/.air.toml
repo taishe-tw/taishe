@@ -1,0 +1,12 @@
+# 只看 .go 和包進執行檔的頁面：伺服器自己會寫 db、wal、shm 和 media，不該觸發重啟
+root = "."
+tmp_dir = "tmp"
+
+[build]
+cmd = "go build -o ./tmp/taishe ."
+full_bin = "sh -c 'TAISHE_VERIFY_KEY=${TAISHE_VERIFY_KEY:-$(cat ~/.taishe-verify-key 2>/dev/null)} exec ./tmp/taishe'"
+include_ext = ["go", "html"]
+exclude_dir = ["tmp", "media"]
+
+[misc]
+clean_on_exit = true

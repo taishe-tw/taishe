@@ -1,0 +1,860 @@
+:root {
+	/* 量過字欄裡最暗的點：大白天最差 5.5:1，清晨比大白天亮 */
+	--ink: #171717;
+	--coral: #E86A64;      /* App 字標的顏色 */
+	--wide: calc(71 * 1.03125rem);   /* 頂列內容的寬度，各段左右緣跟它對齊 */
+	--sans: -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+	font-family: "Noto Serif TC", "Songti TC", "Hiragino Mincho ProN", PMingLiU, serif;
+	/* 圖載不到時的底：清晨過渡到大白天 */
+	background: linear-gradient(#d6dde8 45%, #8ec3d6 70%);
+	scrollbar-gutter: stable;
+}
+
+/* 換頁時頂列不動、只有內容淡入淡出 */
+@view-transition {
+	navigation: auto;
+}
+::view-transition-group(root) {
+	animation-duration: .2s;
+}
+
+*, *::before, *::after {
+	box-sizing: border-box;
+}
+
+body {
+	margin: 0;
+	font-size: 1.0625rem;  /* 照 App 內文的字級和行距 */
+	line-height: 1.75;
+	font-weight: 600;   /* 明體 400 的橫筆是細線，在天上太細 */
+	color: var(--ink);
+}
+
+.topbar a:focus-visible,
+.topbar button:focus-visible,
+.nav-menu a:focus-visible,
+.btn-store:focus-visible,
+.btn-web:focus-visible,
+.open-card:focus-visible,
+.feature-copy a:focus-visible {
+	outline: 2px solid var(--ink);
+	outline-offset: 3px;
+}
+
+/* 統一頂列：與內頁完全相同排版與尺寸（對齊 page.css 根字級 1.03125rem），透出首頁天空底色 */
+.topbar,
+.nav-menu {
+	--u: 1.03125rem;
+	font-family: var(--sans);
+	font-weight: 400;
+	letter-spacing: .015em;
+	-webkit-font-smoothing: antialiased;
+}
+
+.topbar {
+	position: relative;
+	z-index: 10;
+	view-transition-name: topbar;
+	border-bottom: 1px solid rgb(255 255 255 / .34);
+	background: rgb(255 255 255 / .8);   /* 深色手機框從底下捲過時，導覽字仍讀得到 */
+	backdrop-filter: blur(16px) saturate(1.15);
+	-webkit-backdrop-filter: blur(16px) saturate(1.15);
+}
+
+@media (min-height: 30rem) {
+	.topbar {
+		position: sticky;
+		top: 0;
+	}
+}
+
+.topbar-inner {
+	max-width: calc(74 * var(--u));
+	margin: 0 auto;
+	padding: calc(.4 * var(--u)) calc(1.5 * var(--u));
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: calc(.75 * var(--u)) calc(1.25 * var(--u));
+}
+
+.top-left {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: calc(1.25 * var(--u));
+}
+
+.brand {
+	display: inline-flex;
+	align-items: center;
+	flex: none;
+	color: var(--coral);
+	text-decoration: none;
+	padding: calc(.2 * var(--u)) 0;
+	transition: opacity .15s ease;
+}
+
+.brand:hover {
+	opacity: .84;
+}
+
+.brand-mark {
+	display: block;
+	height: calc(1.45 * var(--u));
+	width: auto;
+}
+
+.top-nav {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: calc(.25 * var(--u)) calc(.95 * var(--u));
+	font-size: calc(.875 * var(--u));
+	line-height: 1.4;
+	letter-spacing: .01em;
+}
+
+.top-nav a.top-link {
+	display: inline-flex;
+	align-items: center;
+	min-height: calc(2.75 * var(--u));
+	color: #22262b;
+	text-decoration: none;
+	padding: 0 calc(.1 * var(--u));
+	white-space: nowrap;
+	transition: color .15s ease;
+}
+
+.top-nav a.top-link:hover {
+	color: #000000;
+}
+
+.top-nav .wide-only {
+	margin-left: auto;
+}
+
+.nav-more-btn {
+	anchor-name: --nav-more;
+	display: inline-flex;
+	align-items: center;
+	gap: calc(.2 * var(--u));
+	min-height: calc(2.75 * var(--u));
+	margin: 0;
+	padding: 0 calc(.1 * var(--u));
+	border: 0;
+	background: transparent;
+	color: #22262b;
+	font: inherit;
+	line-height: 1.4;
+	white-space: nowrap;
+	cursor: pointer;
+	transition: color .15s ease;
+}
+
+.nav-more-btn:hover {
+	color: #000000;
+}
+
+.nav-more-btn .caret {
+	width: calc(1 * var(--u));
+	height: calc(1 * var(--u));
+	flex: none;
+	transition: rotate .18s ease;
+}
+
+button:has(+ .nav-menu:popover-open) .caret {
+	rotate: 180deg;
+}
+
+.nav-menu {
+	margin: 0;
+	padding: calc(.4 * var(--u));
+	border: 1px solid rgb(23 23 23 / .14);
+	border-radius: 12px;
+	background: rgb(255 255 255 / .96);
+	backdrop-filter: blur(16px);
+	-webkit-backdrop-filter: blur(16px);
+	color: var(--ink);
+	box-shadow: 0 12px 32px rgb(16 32 48 / .16);
+	min-width: calc(11 * var(--u));
+	max-width: calc(100vw - 1.5 * var(--u));
+	inset: auto;
+	top: calc(3.5 * var(--u));
+	left: calc(1.25 * var(--u));
+	opacity: 0;
+	translate: 0 -.4rem;
+	transition: opacity .16s ease, translate .16s ease, display .16s allow-discrete, overlay .16s allow-discrete;
+}
+
+.nav-menu:popover-open {
+	opacity: 1;
+	translate: 0;
+	@starting-style {
+		opacity: 0;
+		translate: 0 -.4rem;
+	}
+}
+
+@supports (position-anchor: --nav-more) and (top: anchor(bottom)) {
+	.nav-menu {
+		position-anchor: --nav-more;
+		top: calc(anchor(bottom) + .45 * var(--u));
+		left: anchor(left);
+		right: auto;
+		position-try-fallbacks: flip-inline;
+	}
+}
+
+.nav-menu a {
+	display: block;
+	padding: calc(.48 * var(--u)) calc(.75 * var(--u));
+	border-radius: 8px;
+	font-size: calc(.90625 * var(--u));
+	line-height: 1.45;
+	color: #1c1c1e;
+	text-decoration: none;
+	white-space: nowrap;
+	transition: background-color .15s ease, color .15s ease;
+}
+
+.nav-menu a:hover {
+	background: #f2f2f7;
+	color: var(--ink);
+}
+
+.nav-menu a[aria-current="page"] {
+	background: #f2f2f7;
+	color: var(--ink);
+	font-weight: 600;
+}
+
+.nav-menu hr {
+	margin: calc(.35 * var(--u)) calc(.45 * var(--u));
+	border: 0;
+	border-top: 1px solid #e5e5ea;
+}
+
+.app-link {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	color: #ffffff;
+	min-height: calc(2.5 * var(--u));
+	padding: 0 calc(1.05 * var(--u));
+	border: 1px solid #23272e;
+	border-radius: 999px;
+	background: #23272e;
+	font-size: calc(.875 * var(--u));
+	font-weight: 600;
+	line-height: 1.3;
+	text-decoration: none;
+	white-space: nowrap;
+	transition: opacity .15s ease;
+}
+
+.app-link:hover {
+	color: #ffffff;
+	opacity: .84;
+}
+
+@media (width > 38rem) {
+	.nav-menu .narrow-only {
+		display: none;
+	}
+}
+
+@media (max-width: 38rem) {
+	.topbar-inner {
+		padding: calc(.3 * var(--u)) calc(1 * var(--u));
+		gap: calc(.5 * var(--u));
+	}
+
+	.top-left {
+		gap: calc(.6 * var(--u));
+	}
+
+	.brand-mark {
+		height: calc(1.28 * var(--u));
+	}
+
+	.top-nav {
+		gap: calc(.6 * var(--u));
+		font-size: calc(.84375 * var(--u));
+	}
+
+	.top-nav a.wide-only {
+		display: none;
+	}
+
+	.nav-menu a {
+		padding-block: calc(.68 * var(--u));
+	}
+}
+
+main [id] {
+	scroll-margin-top: 4.5rem;
+}
+
+/* 首屏：清晨天空上直接露出字標、行動鍵與真實 App 畫面 */
+.hero {
+	position: relative;
+	min-height: calc(100svh - 3.7rem);
+	display: grid;
+	place-items: center;
+	padding: 3rem 1.5rem 4rem;
+}
+.hero-grid {
+	width: 100%;
+	max-width: var(--wide);
+	display: grid;
+	gap: 3rem 4rem;
+	justify-items: center;
+	align-items: center;
+}
+.hero-copy {
+	display: grid;
+	justify-items: center;
+	text-align: center;
+}
+.hero h1 {
+	margin: 0;
+	color: var(--coral);
+}
+.wordmark {
+	display: block;
+	width: clamp(9.5rem, 21vw, 16rem);
+	height: auto;
+}
+.wordmark.small {
+	width: clamp(7rem, 16vw, 11rem);
+	color: var(--coral);
+}
+.slogan {
+	margin: 1.5rem 0 0;
+	font-size: clamp(1.375rem, 1rem + 1.7vw, 2.25rem);
+	font-weight: 700;
+	line-height: 1.4;
+	letter-spacing: .16em;
+	text-indent: .16em;   /* 抵掉最後一個字後面的字距，才會置中 */
+}
+
+/* 行動鍵：App Store 主鍵配開啟網頁版次鍵 */
+.cta-group {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: .75rem;
+	margin-top: 2rem;
+}
+.btn-store,
+.btn-web {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: .5rem;
+	min-height: 3.25rem;
+	padding: .75rem clamp(1.1rem, 4.5vw, 1.6rem);
+	border-radius: 999px;
+	font-size: .96875rem;
+	line-height: 1.2;
+	letter-spacing: .04em;
+	text-decoration: none;
+	white-space: nowrap;
+	transition: opacity .15s ease, background-color .15s ease, border-color .15s ease, scale .15s ease;
+}
+.btn-store {
+	background: var(--ink);
+	color: #fcfbf9;
+	border: 1px solid var(--ink);
+	box-shadow: 0 6px 18px rgb(23 23 23 / .16);
+}
+.btn-store:hover {
+	opacity: .88;
+}
+.btn-store:active,
+.btn-web:active,
+.open-card:active {
+	scale: .98;
+}
+.btn-web {
+	background: rgb(255 255 255 / .76);
+	color: var(--ink);
+	border: 1px solid rgb(23 23 23 / .24);
+	backdrop-filter: blur(12px);
+	-webkit-backdrop-filter: blur(12px);
+}
+.btn-web:hover {
+	background: rgb(255 255 255 / .92);
+	border-color: rgb(23 23 23 / .45);
+}
+.apple-mark {
+	width: 1.1rem;
+	height: 1.35rem;
+	flex: none;
+	transform: translateY(-.08em);
+}
+
+/* 真實手機外框：統一 iPhone 圓角與頂部動態島，讓五張截圖外觀一致 */
+.hero-stage {
+	--w: 17.25rem;
+	position: relative;
+	display: grid;
+	justify-items: center;
+	width: 100%;
+	max-width: 28rem;
+}
+.phone {
+	width: min(var(--w), 100%);
+	padding: 9px;
+	border-radius: 42px;
+	background: linear-gradient(155deg, #2d3036 0%, #16181c 48%, #262930 100%);
+	box-shadow:
+		0 28px 60px rgb(16 26 42 / .24),
+		0 8px 20px rgb(16 26 42 / .14),
+		inset 0 0 0 1px rgb(255 255 255 / .18);
+}
+.phone-screen {
+	position: relative;
+	border-radius: 34px;
+	overflow: hidden;
+	background: #ffffff;
+	aspect-ratio: 1206 / 2622;
+}
+.phone-screen::after {
+	content: "";
+	position: absolute;
+	top: 1.62%;
+	left: 50%;
+	width: 31.6%;
+	height: 4.15%;
+	translate: -50% 0;
+	border-radius: 999px;
+	background: #0b0c0e;
+	pointer-events: none;
+}
+.phone-screen img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+.hero-stage .phone.back {
+	display: none;
+}
+
+/* 理念圖文段落 */
+.band {
+	padding: 4rem 1.5rem;
+	display: grid;
+	gap: 6rem;
+	justify-items: center;
+}
+.feature {
+	width: 100%;
+	max-width: var(--wide);
+	display: grid;
+	gap: 2.25rem 5rem;
+	align-items: center;
+	justify-items: center;
+}
+.feature-copy {
+	width: 100%;
+	max-width: 32rem;
+}
+.feature-copy h2 {
+	margin: 0 0 1.1rem;
+	font-size: clamp(1.75rem, 1.3rem + 1.6vw, 2.5rem);
+	font-weight: 700;
+	letter-spacing: .05em;
+	line-height: 1.42;
+	text-wrap: pretty;
+}
+.feature-copy h2 mark {
+	display: inline-block;   /* 換行時整個詞一起走，不從中間斷開 */
+	color: inherit;
+	background: linear-gradient(to top, transparent .16em, rgb(232 106 100 / .38) .16em .46em, transparent .46em);
+}
+.feature-copy p {
+	margin: 0;
+	font-size: 1.125rem;
+	line-height: 1.9;
+	text-wrap: pretty;
+}
+.feature-copy .action {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 1.25rem;
+	margin-top: .9rem;
+	font-size: 1.0625rem;
+}
+.feature-copy .action a {
+	padding-block: .6rem;
+}
+.feature-copy a {
+	color: inherit;
+	text-decoration: underline;
+	text-decoration-color: var(--coral);
+	text-decoration-thickness: .09em;
+	text-underline-offset: .22em;
+}
+.feature-visual {
+	display: grid;
+	place-items: center;
+	width: 100%;
+}
+
+/* 每段的證據都放在同一種玻璃面板裡。不用 backdrop-filter：底下是會動的天空，每一格重算模糊會拖慢捲動 */
+.panel {
+	width: 100%;
+	max-width: 32rem;
+	height: 26rem;
+	overflow: clip;   /* hidden 會變成捲動容器，面板裡的捲動時間軸就不動了 */
+	border: 1px solid rgb(255 255 255 / .66);
+	border-radius: 32px;
+	background: rgb(255 255 255 / .46);
+	box-shadow: 0 18px 42px rgb(16 32 48 / .1);
+}
+/* 手機從面板下緣升起，只露出文案講到的上半部 */
+.peek {
+	--w: 17rem;
+	display: grid;
+	justify-items: center;
+	align-items: start;
+	padding: 2.25rem 1.25rem 0;
+}
+
+/* 驗證台灣人：跟 App 感應頁同一段動畫，由 ios/guide/render.sh 算成 8 欄 6 列的連續畫面，隨捲動一格一格播。
+   不能播的時候停在第 4 列第 1 格，手機正碰著護照 */
+.sense {
+	display: grid;
+	grid-template-rows: 1fr auto;
+	padding-bottom: 1.25rem;
+	text-align: center;
+	view-timeline: --sense block;
+}
+.sense-stage {
+	place-self: center;
+	width: min(100%, 23rem);
+	aspect-ratio: 1;
+	background: url(sense.webp) 0 60% / 800% 600%;
+}
+.sense-caption {
+	margin: 0;
+	padding: 0 1.25rem;
+	font-size: 1.0625rem;
+	line-height: 1.5;
+	color: var(--ink);
+	letter-spacing: .03em;
+}
+/* 公開資訊：三張真實可點擊的透明玻璃入口卡 */
+.open-cards {
+	width: 100%;
+	max-width: 32rem;
+	display: grid;
+	gap: .9rem;
+}
+.open-card {
+	display: grid;
+	grid-template-columns: auto 1fr auto;
+	align-items: center;
+	gap: 1.1rem;
+	padding: 1.5rem 1.6rem;
+	border-radius: 24px;
+	background: rgb(255 255 255 / .78);
+	border: 1px solid rgb(255 255 255 / .72);
+	box-shadow:
+		0 10px 28px rgb(16 32 48 / .10),
+		0 2px 6px rgb(16 32 48 / .06);
+	color: var(--ink);
+	text-decoration: none;
+	font-size: 1.1875rem;
+	letter-spacing: .04em;
+	transition: background-color .15s ease, scale .15s ease, box-shadow .15s ease;
+}
+.open-card:hover {
+	background: rgb(255 255 255 / .94);
+	box-shadow:
+		0 14px 32px rgb(16 32 48 / .14),
+		0 3px 8px rgb(16 32 48 / .08);
+}
+.open-card .card-icon {
+	width: 1.875rem;
+	height: 1.875rem;
+}
+.open-card .arrow {
+	color: var(--coral);
+	font-size: 1.375rem;
+	line-height: 1;
+	font-weight: 700;
+	transition: translate .2s ease;
+}
+.open-card:hover .arrow {
+	translate: .3rem;
+}
+
+/* 收尾區：滿版顯示，捲到底不露出上一段縮圖或卡片 */
+.closing {
+	min-height: 100vh;
+	min-height: 100lvh;
+	display: grid;
+	place-content: center;
+	justify-items: center;
+	gap: 1.35rem;
+	padding: 6.5rem 1.5rem 4rem;
+	text-align: center;
+}
+.closing p {
+	margin: 0;
+	max-width: 20em;
+	font-size: clamp(1.125rem, 1rem + .6vw, 1.375rem);
+	line-height: 1.85;
+	text-wrap: pretty;
+}
+.closing .cta-group {
+	margin-top: .5rem;
+}
+
+@media (min-width: 56rem) {
+	.hero {
+		padding: 3rem 1.55rem 4rem;
+	}
+	.hero-grid {
+		grid-template-columns: minmax(0, 1fr) auto;
+		justify-items: start;
+	}
+	.hero-copy {
+		justify-items: start;
+		text-align: left;
+	}
+	.slogan {
+		text-indent: 0;
+	}
+	.cta-group {
+		justify-content: flex-start;
+	}
+	.closing .cta-group {
+		justify-content: center;
+	}
+	.hero-stage {
+		--w: clamp(14rem, (100svh - 11rem) / 2.174, 19.5rem);   /* 矮螢幕也看得到整支手機 */
+		width: calc(var(--w) + 10rem);
+		max-width: none;
+		justify-items: end;
+	}
+	.hero-stage .phone.front {
+		z-index: 2;
+	}
+	.hero-stage .phone.back {
+		display: block;
+		position: absolute;
+		left: 0;
+		top: 2.4rem;
+		z-index: 1;
+		width: calc(var(--w) * .87);
+	}
+	.band {
+		padding: 6rem 1.55rem;
+		gap: 9rem;
+	}
+	.panel,
+	.open-cards {
+		max-width: none;
+	}
+	.panel {
+		height: 32rem;
+	}
+	.sense-stage {
+		width: 28rem;
+	}
+	.peek {
+		--w: 20rem;
+		padding-top: 3rem;
+	}
+	.feature {
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+		justify-items: stretch;
+	}
+	.feature.flip .feature-copy {
+		order: 2;
+	}
+	.feature.flip .feature-visual {
+		order: 1;
+	}
+}
+
+@media (max-width: 38rem) {
+	.hero {
+		padding: 2.5rem 1.5rem 0;
+	}
+	.phone {
+		padding: 7px;
+		border-radius: 36px;
+	}
+	.phone-screen {
+		border-radius: 29px;
+	}
+}
+
+/* 單欄時手機沒入雲裡，下一段不必等整支手機捲完 */
+@media (max-width: 56rem) {
+	.hero-stage {
+		width: calc(100% + 3rem);   /* 吃掉左右留白，陰影才不會被裁出直邊 */
+		max-width: none;
+		height: 27rem;
+		overflow: clip;
+		mask: linear-gradient(#000 72%, transparent);
+	}
+}
+
+.gap {
+	height: 24svh;
+}
+
+/* 固定滿版裁切框，底層 ::before 放大一圈飄動才不露邊，也不撐出 320px 畫面；每層墊底色，圖還沒到字也讀得到 */
+.sky {
+	position: fixed;
+	inset: 0;
+	z-index: -1;
+	overflow: hidden;
+	pointer-events: none;
+}
+.sky > div {
+	position: absolute;
+	inset: 0;
+}
+.sky > div::before {
+	content: "";
+	position: absolute;
+	inset: -12%;
+	background: center / cover no-repeat;
+}
+.sky > .dawn::before {
+	background-color: #d6dde8;
+	background-image: url(sky/dawn-wide.webp);
+}
+.sky > .day::before {
+	background-color: #8ec3d6;
+	background-image: url(sky/day-wide.webp);
+}
+@media (orientation: portrait) {
+	.sky > .dawn::before {
+		background-image: url(sky/dawn-tall.webp);
+	}
+	.sky > .day::before {
+		background-image: url(sky/day-tall.webp);
+	}
+}
+
+/* 換天色的過場段有自己的時間軸，清晨淡入成大白天晴空 */
+@supports (animation-timeline: view()) {
+	.gap {
+		view-timeline: --gap block;
+	}
+	.sky > :not(.dawn) {
+		opacity: 0;
+		animation: fade linear both;
+		animation-timeline: --gap;
+	}
+	.sky > div::before {
+		animation: drift linear both;
+		animation-timeline: scroll(root);
+	}
+}
+@keyframes fade {
+	from, 25% { opacity: 0; }
+	65%, to { opacity: 1; }
+}
+@keyframes drift {
+	to { translate: -4% -9%; }
+}
+/* 捲動就是播放鍵：停下來畫面就停，不必另外給暫停鍵（WCAG 2.2.2） */
+@media (prefers-reduced-motion: no-preference) {
+	html {
+		scroll-behavior: smooth;
+	}
+	.hero-stage .phone {
+		animation: rise .9s cubic-bezier(.2, .8, .2, 1) backwards;
+	}
+	.hero-stage .phone.back {
+		animation-duration: 1.2s;
+	}
+	@supports (animation-timeline: view()) {
+		.topbar {
+			animation: bar linear both;
+			animation-timeline: scroll(root);
+			animation-range: 0 10rem;
+		}
+		.peek .phone {
+			animation: rise-peek linear both;
+			animation-timeline: view();
+			animation-range: entry 0% entry 100%;
+		}
+		.sense-stage {
+			animation: sense-column steps(8, jump-none) 6 both, sense-row steps(6, jump-none) both;
+			animation-timeline: --sense;
+			animation-range: cover 35% cover 65%;
+		}
+	}
+}
+@keyframes rise {
+	from { translate: 0 3rem; }
+}
+@keyframes bar {
+	from { background: rgb(255 255 255 / .26); }
+}
+@keyframes rise-peek {
+	from { translate: 0 16%; }
+}
+@keyframes sense-column {
+	from { background-position-x: 0; }
+	to { background-position-x: 100%; }
+}
+@keyframes sense-row {
+	from { background-position-y: 0; }
+	to { background-position-y: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+	.sky > div::before {
+		animation: none;
+	}
+	*,
+	*::before,
+	*::after {
+		transition: none !important;
+	}
+	@view-transition {
+		navigation: none;
+	}
+}
+
+@supports not (animation-timeline: view()) {
+	.sky {
+		display: none;
+	}
+	.gap {
+		height: 0;
+	}
+	[data-sky] {
+		background: center / cover no-repeat fixed;
+	}
+	[data-sky="dawn"] {
+		background-color: #d6dde8;
+		background-image: url(sky/dawn-wide.webp);
+	}
+	[data-sky="day"] {
+		background-color: #8ec3d6;
+		background-image: url(sky/day-wide.webp);
+	}
+	@media (orientation: portrait) {
+		[data-sky="dawn"] {
+			background-image: url(sky/dawn-tall.webp);
+		}
+		[data-sky="day"] {
+			background-image: url(sky/day-tall.webp);
+		}
+	}
+}

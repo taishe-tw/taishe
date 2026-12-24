@@ -1,0 +1,1088 @@
+import SwiftUI
+import UIKit
+import PhotosUI
+
+extension Session {
+    func publish(board: Int, title: String, text: String, photos: [String]) async -> Post? {
+        guard let post: Post = try? await fetch("POST", "/api/forum/posts", [
+            "board_id": board,
+            "title": title,
+            "text": text,
+            "photos": photos,
+        ]) else { return nil }
+        posts[post.id] = post
+        lists[Feed.board(board, sort: .latest, window: .day)]?.ids.insert(post.id, at: 0)
+        // 清掉已快取的熱門與其他排序清單，讓新發文切回熱門頁立刻看得到。
+        for key in lists.keys where key.hasPrefix("/api/forum/hot") || (key.hasPrefix("/api/forum/boards/\(board)/") && !key.contains("sort=latest")) {
+            lists.removeValue(forKey: key)
+        }
+        if let me = account?.handle {
+            lists[Feed.userPosts(me)]?.ids.insert(post.id, at: 0)
+        }
+        Task { await promptPushAfterWriting() }
+        return post
+    }
+
+    func editPost(_ id: Int, title: String, text: String, photos: [String]) async -> Post? {
+        let existingReply = posts[id]?.authorReply
+        guard var fresh: Post = try? await fetch("PATCH", "/api/forum/posts/\(id)", [
+            "title": title,
+            "text": text,
+            "photos": photos,
+        ]) else { return nil }
+        if fresh.authorReply == nil {
+            fresh.authorReply = existingReply
+        }
+        posts[id] = fresh
+        return fresh
+    }
+
+    func fetchMentions(_ query: String) async -> [MentionCandidate] {
+        guard !query.isEmpty else { return [] }
+        var comps = URLComponents()
+        comps.path = "/api/mentions"
+        comps.queryItems = [URLQueryItem(name: "q", value: query)]
+        guard let path = comps.string else { return [] }
+        return (try? await fetchQuiet("GET", path)) ?? []
+    }
+}
+
+struct MediaScanConsentModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    let onAgree: () -> Void
+    @AppStorage("mediaScanConsent") private var agreed = false
+
+    func body(content: Content) -> some View {
+        content.alert("圖片安全掃描說明", isPresented: $isPresented) {
+            Button("不同意", role: .cancel) {}
+            Button("同意並選擇圖片") {
+                agreed = true
+                onAgree()
+            }
+        } message: {
+            Text("為防範色情、裸露與血腥暴力，上傳的圖片與大頭貼會即時送往日本東京 AWS Rekognition 掃描。依 AWS 文件，即時掃描不保存圖片，台社也已設定不授權訓練模型。")
+        }
+    }
+}
+
+extension View {
+    func mediaScanConsent(isPresented: Binding<Bool>, onAgree: @escaping () -> Void) -> some View {
+        modifier(MediaScanConsentModifier(isPresented: isPresented, onAgree: onAgree))
+    }
+}
+
+// 支援中文緊接 @（如「謝謝@小美」）與中文顯示名稱搜尋，只在 @ 前緊貼英數底線時略過（避免誤判 email）。
+private func activeMentionRange(in text: String) -> Range<String.Index>? {
+    guard let at = text.lastIndex(of: "@") else { return nil }
+    if at > text.startIndex {
+        let prev = text[text.index(before: at)]
+        if prev.isASCII && (prev.isLetter || prev.isNumber || prev == "_") {
+            return nil
+        }
+    }
+    let afterAt = text.index(after: at)
+    let query = text[afterAt...]
+    guard !query.isEmpty, query.unicodeScalars.count <= 20 else { return nil }
+    guard !query.contains(where: { $0.isWhitespace || $0 == "@" }) else { return nil }
+    return at..<text.endIndex
+}
+
+private func activeMentionToken(in text: String) -> String? {
+    guard let range = activeMentionRange(in: text) else { return nil }
+    return String(text[text.index(after: range.lowerBound)..<range.upperBound])
+}
+
+private func applyMention(_ handle: String, to text: String) -> String {
+    guard let range = activeMentionRange(in: text) else { return text }
+    return text.replacingCharacters(in: range, with: "@\(handle) ")
+}
+
+struct MentionBar: View {
+    @Binding var text: String
+    @Environment(Session.self) private var session
+    @State private var candidates: [MentionCandidate] = []
+
+    var body: some View {
+        let token = activeMentionToken(in: text)
+        Group {
+            if !candidates.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(candidates) { item in
+                            Button {
+                                text = applyMention(item.handle, to: text)
+                                candidates = []
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Avatar(name: item.avatar, size: 22)
+                                    Text(item.displayName.isEmpty ? "@\(item.handle)" : "\(item.displayName) @\(item.handle)")
+                                        .font(.footnote)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color(UIColor.secondarySystemBackground), in: .capsule)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 6)
+                }
+                .background(.bar)
+                .overlay(alignment: .top) { Divider() }
+            }
+        }
+        .task(id: token) {
+            guard let token else {
+                candidates = []
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            candidates = await session.fetchMentions(token)
+        }
+    }
+}
+
+struct ComposeHeader: View {
+    let prefix: String
+    let boardId: Int
+    @Environment(Session.self) private var session
+
+    var body: some View {
+        let name = session.boards.first { $0.id == boardId }?.name ?? ""
+        HStack(spacing: 5) {
+            Text(prefix)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            if !name.isEmpty {
+                Image(.chevronRight)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+                Logo(board: boardId, size: 20)
+                Text(name)
+                    .font(.headline)
+                    .foregroundStyle(Color.ink)
+                    .lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(name.isEmpty ? prefix : "\(prefix)，發布到\(name)")
+    }
+}
+
+struct ComposePhotoStrip: View {
+    @Binding var photos: [Photo]
+    let uploading: Bool
+    @Namespace private var zoom
+    @State private var viewing = false
+    @State private var current = ""
+
+    var body: some View {
+        if !photos.isEmpty || uploading {
+            ScrollView(.horizontal) {
+                HStack(spacing: 10) {
+                    ForEach(Array(photos.enumerated()), id: \.element.id) { idx, ph in
+                        ZStack(alignment: .topTrailing) {
+                            Button {
+                                current = ph.id
+                                viewing = true
+                            } label: {
+                                RemotePhoto(name: ph.name, width: 104, height: 104)
+                                    .clipShape(.rect(cornerRadius: 10))
+                                    .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .matchedTransitionSource(id: ph.id, in: zoom)
+                            .accessibilityAddTraits(.isImage)
+                            .accessibilityLabel("第 \(idx + 1) 張圖片，點一下預覽")
+                            Button {
+                                photos.removeAll { $0.name == ph.name }
+                            } label: {
+                                Image(.closeCircle)
+                                    .font(.title3)
+                                    .foregroundStyle(Color.black.opacity(0.75))
+                                    .background(.white.opacity(0.95), in: .circle)
+                                    .frame(width: 40, height: 40, alignment: .topTrailing)
+                                    .padding(4)
+                                    .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("移除第 \(idx + 1) 張圖片")
+                        }
+                    }
+                    if uploading {
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(Color(UIColor.secondarySystemBackground))
+                            .frame(width: 104, height: 104)
+                            .overlay { ProgressView() }
+                            .accessibilityLabel("圖片上傳檢查中")
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            .scrollClipDisabled()
+            .fullScreenCover(isPresented: $viewing) {
+                PhotoLightbox(photos: photos, current: $current)
+                    .navigationTransition(.zoom(sourceID: current, in: zoom))
+            }
+        }
+    }
+}
+
+struct GlassConfirmButton: View {
+    let title: String
+    let ready: Bool
+    let sending: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            if sending {
+                ProgressView()
+            } else {
+                Text(title)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(ready ? Color.onBrand : .secondary)
+            }
+        }
+        .buttonStyle(.glassProminent)
+        .disabled(!ready)
+    }
+}
+
+struct ComposeBar: View {
+    let limit: Int
+    @Binding var photos: [Photo]
+    @Binding var uploading: Bool
+    let keyboardVisible: Bool
+    let dismissKeyboard: () -> Void
+    @Environment(Session.self) private var session
+    @AppStorage("mediaScanConsent") private var mediaScanConsent = false
+    @State private var picked: [PhotosPickerItem] = []
+    @State private var picking = false
+    @State private var askingScanConsent = false
+    @State private var uploadTask: Task<Void, Never>?
+    @State private var doneCount = 0
+    @State private var totalCount = 0
+
+    private var atLimit: Bool { photos.count >= limit }
+
+    var body: some View {
+        HStack {
+            HStack(spacing: 4) {
+                // 開放選取一般照片含原況照片，上傳時統一繪製為單張靜態 JPEG 並剝除 EXIF 與 GPS。
+                Button {
+                    if mediaScanConsent {
+                        picking = true
+                    } else {
+                        askingScanConsent = true
+                    }
+                } label: {
+                    Image(.photo)
+                        .font(.title2)
+                        .foregroundStyle(atLimit ? Color.secondary.opacity(0.45) : Color.ink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .disabled(uploading || atLimit)
+                .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: max(1, limit - photos.count), matching: .images)
+                .mediaScanConsent(isPresented: $askingScanConsent) {
+                    picking = true
+                }
+                .accessibilityLabel("加入圖片")
+                .accessibilityValue(photos.isEmpty ? "最多 \(limit) 張" : "已加入 \(photos.count) 張，上限 \(limit) 張")
+
+                if uploading {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(totalCount > 1 ? "上傳中 \(doneCount)/\(totalCount)" : "上傳中…")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    .padding(.trailing, 14)
+                } else if !photos.isEmpty {
+                    Text("\(photos.count)/\(limit)")
+                        .font(.footnote.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .padding(.trailing, 14)
+                }
+            }
+            .frame(minHeight: 44)
+            .glassEffect(.regular.interactive(), in: .capsule)
+
+            Spacer(minLength: 0)
+
+            if keyboardVisible {
+                Button {
+                    dismissKeyboard()
+                } label: {
+                    Image(systemName: "keyboard.chevron.compact.down")
+                        .font(.title3)
+                        .foregroundStyle(Color.ink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .accessibilityLabel("收起鍵盤")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .onDisappear {
+            uploadTask?.cancel()
+            uploadTask = nil
+            uploading = false
+        }
+        .onChange(of: picked) {
+            let items = picked
+            picked = []
+            guard !items.isEmpty else { return }
+            uploadTask?.cancel()
+            uploadTask = Task {
+                uploading = true
+                defer { uploading = false }
+                totalCount = items.count
+                doneCount = 0
+                var failed = 0
+                for item in items {
+                    if Task.isCancelled || photos.count >= limit { break }
+                    guard let data = try? await item.loadTransferable(type: Data.self) else {
+                        failed += 1
+                        doneCount += 1
+                        continue
+                    }
+                    if Task.isCancelled { break }
+                    if let uploaded = await session.uploadImageData(data) {
+                        photos.append(uploaded)
+                    } else {
+                        failed += 1
+                    }
+                    doneCount += 1
+                }
+                if !Task.isCancelled && failed > 0 && session.error == nil {
+                    session.error = failed == 1 ? "有 1 張圖片無法讀取或未通過檢查。" : "有 \(failed) 張圖片無法讀取或未通過檢查。"
+                }
+            }
+        }
+    }
+}
+
+struct ListCompose: View {
+    let initialBoard: Int?
+    @Environment(Session.self) private var session
+    @Environment(\.dismiss) private var dismiss
+    @State private var path: [Int] = []
+    @State private var title: String
+    @State private var text: String
+    @State private var photos: [Photo]
+    @State private var uploading = false
+    @State private var sending = false
+    @State private var discarding = false
+
+    init(board: Int?, initialTitle: String = "", initialText: String = "", initialPhotos: [Photo] = []) {
+        self.initialBoard = board
+        _title = State(initialValue: initialTitle)
+        _text = State(initialValue: initialText)
+        _photos = State(initialValue: initialPhotos)
+    }
+
+    private var hasDraft: Bool {
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+        !photos.isEmpty
+    }
+
+    var body: some View {
+        Group {
+            if let initialBoard {
+                NavigationStack {
+                    ListWriter(
+                        board: initialBoard,
+                        title: $title,
+                        text: $text,
+                        photos: $photos,
+                        uploading: $uploading,
+                        sending: $sending,
+                        close: { dismiss() }
+                    )
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") {
+                                if hasDraft || uploading {
+                                    discarding = true
+                                } else {
+                                    dismiss()
+                                }
+                            }
+                            .disabled(sending)
+                            .confirmationDialog(uploading ? "圖片仍在上傳中，確定要取消？" : "放棄這篇貼文草稿？", isPresented: $discarding, titleVisibility: .visible) {
+                                Button(uploading ? "停止上傳並放棄" : "放棄草稿", role: .destructive) { dismiss() }
+                            }
+                        }
+                    }
+                }
+            } else {
+                NavigationStack(path: $path) {
+                    BoardList { picked in
+                        path.append(picked)
+                    }
+                    .navigationTitle("選擇發文社群")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") {
+                                if hasDraft || uploading {
+                                    discarding = true
+                                } else {
+                                    dismiss()
+                                }
+                            }
+                            .disabled(sending)
+                            .confirmationDialog(uploading ? "圖片仍在上傳中，確定要取消？" : "放棄這篇貼文草稿？", isPresented: $discarding, titleVisibility: .visible) {
+                                Button(uploading ? "停止上傳並放棄" : "放棄草稿", role: .destructive) { dismiss() }
+                            }
+                        }
+                    }
+                    .navigationDestination(for: Int.self) { picked in
+                        ListWriter(
+                            board: picked,
+                            title: $title,
+                            text: $text,
+                            photos: $photos,
+                            uploading: $uploading,
+                            sending: $sending,
+                            close: { dismiss() }
+                        )
+                    }
+                }
+            }
+        }
+        .interactiveDismissDisabled(hasDraft || uploading)
+        .trackDraft(hasDraft)
+        .errorAlert(sheet: true)
+        .onChange(of: session.expiredSignal) {
+            if hasDraft, let uid = session.lastExpiredUserId {
+                session.savedDraft = (uid, Session.DraftSnapshot(kind: .post(board: initialBoard ?? path.last, title: title, text: text, photos: photos)))
+                session.error = "登入已失效，草稿已暫存，重新登入後會自動還原。"
+            }
+            dismiss()
+        }
+    }
+}
+
+struct ListWriter: View {
+    let board: Int
+    @Binding var title: String
+    @Binding var text: String
+    @Binding var photos: [Photo]
+    @Binding var uploading: Bool
+    @Binding var sending: Bool
+    let close: () -> Void
+    @Environment(Session.self) private var session
+    @FocusState private var focused: Field?
+
+    private enum Field { case title, body }
+
+    private var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var titleCount: Int { trimmedTitle.unicodeScalars.count }
+    private var textCount: Int { text.unicodeScalars.count }
+    private var mentionCount: Int { uniqueMentionCount(in: "\(trimmedTitle)\n\(text)") }
+
+    private var titleProblem: String? {
+        if trimmedTitle.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
+            return "標題不能換行。"
+        }
+        if titleCount > 100 {
+            return "標題最多 100 字，超出 \(titleCount - 100) 字。"
+        }
+        if containsURL(trimmedTitle) {
+            return "標題不能包含網址，請放到內容。"
+        }
+        return nil
+    }
+
+    private var bodyProblem: String? {
+        if textCount > 10000 {
+            return "內容最多 10,000 字，超出 \(textCount - 10000) 字。"
+        }
+        if mentionCount > 5 {
+            return "單篇貼文最多 @ 提到 5 個帳號（目前 \(mentionCount) 個）。"
+        }
+        return nil
+    }
+
+    private var canPublish: Bool {
+        !trimmedTitle.isEmpty && titleProblem == nil && bodyProblem == nil && !sending && !uploading
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                TextField("標題", text: $title, axis: .vertical)
+                    .font(.title3.bold())
+                    .lineLimit(1...4)
+                    .submitLabel(.next)
+                    .focused($focused, equals: .title)
+                    .onChange(of: title) { old, new in
+                        guard new.contains(where: { $0 == "\n" || $0 == "\r" }) else { return }
+                        let singleReturn = new.count == old.count + 1
+                        title = new
+                            .replacingOccurrences(of: "\r\n", with: " ")
+                            .replacingOccurrences(of: "\n", with: singleReturn ? "" : " ")
+                            .replacingOccurrences(of: "\r", with: singleReturn ? "" : " ")
+                        if singleReturn {
+                            focused = .body
+                        }
+                    }
+                if let titleProblem {
+                    Text(titleProblem).font(.caption).foregroundStyle(.red)
+                } else if titleCount >= 80 {
+                    Text("\(titleCount) / 100 字")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                Divider().opacity(0.6)
+                TextField("內容（選填，可用 @ 提到他人）", text: $text, axis: .vertical)
+                    .font(.body)
+                    .focused($focused, equals: .body)
+                    .accessibilityLabel("貼文內容")
+                if let bodyProblem {
+                    Text(bodyProblem).font(.caption).foregroundStyle(.red)
+                } else if textCount >= 8000 {
+                    Text("\(textCount) / 10,000 字")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                ComposePhotoStrip(photos: $photos, uploading: uploading)
+                Color.clear
+                    .frame(minHeight: 180)
+                    .contentShape(.rect)
+                    .onTapGesture {
+                        if focused == nil { focused = .body }
+                    }
+            }
+            .padding()
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .dismissKeyboardOnTap()
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                if focused == .title {
+                    MentionBar(text: $title)
+                } else {
+                    MentionBar(text: $text)
+                }
+                ComposeBar(
+                    limit: 9,
+                    photos: $photos,
+                    uploading: $uploading,
+                    keyboardVisible: focused != nil,
+                    dismissKeyboard: { focused = nil }
+                )
+            }
+        }
+        .navigationTitle("新貼文")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                ComposeHeader(prefix: "新貼文", boardId: board)
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                GlassConfirmButton(title: "發布", ready: canPublish, sending: sending) {
+                    Task {
+                        sending = true
+                        if await session.publish(board: board, title: trimmedTitle, text: text, photos: photos.map(\.name)) != nil {
+                            close()
+                        }
+                        sending = false
+                    }
+                }
+            }
+        }
+        .onAppear { focused = .title }
+    }
+}
+
+struct EditPostView: View {
+    let post: Post
+    @Environment(Session.self) private var session
+    @Environment(\.dismiss) private var dismiss
+    @State private var title: String
+    @State private var text: String
+    @State private var photos: [Photo]
+    @State private var sending = false
+    @State private var uploading = false
+    @State private var discarding = false
+    @FocusState private var focused: Field?
+
+    private enum Field { case title, body }
+
+    init(post: Post, initialTitle: String? = nil, initialText: String? = nil, initialPhotos: [Photo]? = nil) {
+        self.post = post
+        _title = State(initialValue: initialTitle ?? post.title)
+        _text = State(initialValue: initialText ?? post.text)
+        _photos = State(initialValue: initialPhotos ?? post.photos)
+    }
+
+    private var isReply: Bool { post.parentId != 0 }
+    private var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var titleCount: Int { trimmedTitle.unicodeScalars.count }
+    private var textCount: Int { text.unicodeScalars.count }
+    private var mentionCount: Int {
+        uniqueMentionCount(in: isReply ? text : "\(trimmedTitle)\n\(text)")
+    }
+    private var hasChanges: Bool {
+        title != post.title || text != post.text || photos.map(\.name) != post.photos.map(\.name)
+    }
+
+    private var titleProblem: String? {
+        guard !isReply else { return nil }
+        if trimmedTitle.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
+            return "標題不能換行。"
+        }
+        if titleCount > 100 {
+            return "標題最多 100 字，超出 \(titleCount - 100) 字。"
+        }
+        if containsURL(trimmedTitle) {
+            return "標題不能包含網址，請放到內容。"
+        }
+        return nil
+    }
+
+    private var bodyProblem: String? {
+        let maxText = isReply ? 2000 : 10000
+        if textCount > maxText {
+            return isReply ? "留言最多 2,000 字，超出 \(textCount - 2000) 字。" : "內容最多 10,000 字，超出 \(textCount - 10000) 字。"
+        }
+        if mentionCount > 5 {
+            return "單則內容最多 @ 提到 5 個帳號（目前 \(mentionCount) 個）。"
+        }
+        return nil
+    }
+
+    private var canSave: Bool {
+        if sending || uploading || !hasChanges || titleProblem != nil || bodyProblem != nil { return false }
+        if isReply {
+            return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty
+        }
+        return !trimmedTitle.isEmpty
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Label("編輯紀錄會公開顯示，若不小心留下個人資料，請直接刪除重發。", image: .alert)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(UIColor.secondarySystemBackground), in: .rect(cornerRadius: 12))
+                    if !isReply {
+                        TextField("標題", text: $title, axis: .vertical)
+                            .font(.title3.bold())
+                            .lineLimit(1...4)
+                            .submitLabel(.next)
+                            .focused($focused, equals: .title)
+                            .onChange(of: title) { old, new in
+                                guard new.contains(where: { $0 == "\n" || $0 == "\r" }) else { return }
+                                let singleReturn = new.count == old.count + 1
+                                title = new
+                                    .replacingOccurrences(of: "\r\n", with: " ")
+                                    .replacingOccurrences(of: "\n", with: singleReturn ? "" : " ")
+                                    .replacingOccurrences(of: "\r", with: singleReturn ? "" : " ")
+                                if singleReturn {
+                                    focused = .body
+                                }
+                            }
+                        if let titleProblem {
+                            Text(titleProblem).font(.caption).foregroundStyle(.red)
+                        } else if titleCount >= 80 {
+                            Text("\(titleCount) / 100 字")
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        Divider().opacity(0.6)
+                    } else if let parent = session.posts[post.parentId] {
+                        Text("回覆：\(parent.parentId == 0 && !parent.title.isEmpty ? parent.title : parent.text)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    TextField(isReply ? "留言內容（可用 @ 提到他人）" : "內容（選填，可用 @ 提到他人）", text: $text, axis: .vertical)
+                        .font(.body)
+                        .focused($focused, equals: .body)
+                        .accessibilityLabel(isReply ? "留言內容" : "貼文內容")
+                    if let bodyProblem {
+                        Text(bodyProblem).font(.caption).foregroundStyle(.red)
+                    } else if textCount >= (isReply ? 1600 : 8000) {
+                        Text(isReply ? "\(textCount) / 2,000 字" : "\(textCount) / 10,000 字")
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    ComposePhotoStrip(photos: $photos, uploading: uploading)
+                    Color.clear
+                        .frame(minHeight: 160)
+                        .contentShape(.rect)
+                        .onTapGesture {
+                            if focused == nil { focused = .body }
+                        }
+                }
+                .padding()
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .dismissKeyboardOnTap()
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    if focused == .title && !isReply {
+                        MentionBar(text: $title)
+                    } else {
+                        MentionBar(text: $text)
+                    }
+                    ComposeBar(
+                        limit: isReply ? 1 : 9,
+                        photos: $photos,
+                        uploading: $uploading,
+                        keyboardVisible: focused != nil,
+                        dismissKeyboard: { focused = nil }
+                    )
+                }
+            }
+            .navigationTitle(isReply ? "編輯留言" : "編輯貼文")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if !isReply {
+                    ToolbarItem(placement: .principal) {
+                        ComposeHeader(prefix: "編輯貼文", boardId: post.boardId)
+                    }
+                }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        if hasChanges || uploading {
+                            discarding = true
+                        } else {
+                            dismiss()
+                        }
+                    }
+                    .disabled(sending)
+                    .confirmationDialog(uploading ? "圖片仍在上傳中，確定要取消？" : "放棄尚未儲存的修改？", isPresented: $discarding, titleVisibility: .visible) {
+                        Button(uploading ? "停止上傳並放棄" : "放棄修改", role: .destructive) { dismiss() }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    GlassConfirmButton(title: "儲存", ready: canSave, sending: sending) {
+                        Task {
+                            sending = true
+                            if await session.editPost(post.id, title: trimmedTitle, text: text, photos: photos.map(\.name)) != nil {
+                                dismiss()
+                            }
+                            sending = false
+                        }
+                    }
+                }
+            }
+            .onAppear {
+                focused = isReply ? .body : .title
+            }
+        }
+        .interactiveDismissDisabled(hasChanges || uploading)
+        .trackDraft(hasChanges)
+        .errorAlert(sheet: true)
+        .onChange(of: session.expiredSignal) {
+            if hasChanges, let uid = session.lastExpiredUserId {
+                session.savedDraft = (uid, Session.DraftSnapshot(kind: .edit(post: post, title: title, text: text, photos: photos)))
+                session.error = "登入已失效，草稿已暫存，重新登入後會自動還原。"
+            }
+            dismiss()
+        }
+    }
+}
+
+struct BoardProposalView: View {
+    let published: (Post) -> Void
+    @Environment(Session.self) private var session
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var reasons: Set<String>
+    @State private var why: String
+    @State private var scope: String
+    @State private var sending = false
+    @State private var discarding = false
+    @FocusState private var focused: Field?
+
+    init(initialName: String = "", initialReasons: Set<String> = [], initialWhy: String = "", initialScope: String = "", published: @escaping (Post) -> Void) {
+        self.published = published
+        _name = State(initialValue: initialName)
+        _reasons = State(initialValue: initialReasons)
+        _why = State(initialValue: initialWhy)
+        _scope = State(initialValue: initialScope)
+    }
+
+    private enum Field { case name, why, scope }
+
+    private static let reasonOptions = [
+        "沒有適合發文的社群",
+        "討論量已經夠大，需要從原本的社群獨立出來",
+    ]
+
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var trimmedWhy: String { why.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var trimmedScope: String { scope.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var hasDraft: Bool {
+        !trimmedName.isEmpty || !reasons.isEmpty || !trimmedWhy.isEmpty || !trimmedScope.isEmpty
+    }
+    private var nameProblem: String? {
+        if trimmedName.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
+            return "社群名稱不能換行。"
+        }
+        if trimmedName.unicodeScalars.count > 15 {
+            return "社群名稱最多 15 字。"
+        }
+        if containsURL(trimmedName) {
+            return "社群名稱不能包含網址。"
+        }
+        return nil
+    }
+    private var canSubmit: Bool {
+        !trimmedName.isEmpty && nameProblem == nil && (!reasons.isEmpty || !trimmedWhy.isEmpty) && !sending
+    }
+
+    private func buildBody() -> String {
+        var sections: [String] = []
+        if !trimmedScope.isEmpty {
+            sections.append("討論內容：\n\(trimmedScope)")
+        }
+        var whyLines = Self.reasonOptions.filter { reasons.contains($0) }.map { "・\($0)" }
+        if !trimmedWhy.isEmpty {
+            whyLines.append(trimmedWhy)
+        }
+        sections.append("為什麼現有的社群滿足不了：\n" + whyLines.joined(separator: "\n"))
+        return sections.joined(separator: "\n\n")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("例如：美食、職場、育兒", text: $name)
+                        .submitLabel(.next)
+                        .focused($focused, equals: .name)
+                        .onSubmit { focused = .scope }
+                } header: {
+                    Text("社群名稱")
+                } footer: {
+                    if let nameProblem {
+                        Text(nameProblem).foregroundStyle(.red)
+                    } else {
+                        Text("送出後會發布到「台社」，讓大家一起討論。")
+                    }
+                }
+
+                Section {
+                    TextField("主要會討論哪些話題（選填）", text: $scope, axis: .vertical)
+                        .lineLimit(3...6)
+                        .focused($focused, equals: .scope)
+                        .accessibilityLabel("討論內容")
+                } header: {
+                    Text("討論內容")
+                }
+
+                Section {
+                    ForEach(Self.reasonOptions, id: \.self) { option in
+                        Toggle(option, isOn: Binding(
+                            get: { reasons.contains(option) },
+                            set: { on in
+                                focused = nil
+                                if on {
+                                    reasons.insert(option)
+                                } else {
+                                    reasons.remove(option)
+                                }
+                            }
+                        ))
+                        .font(.subheadline)
+                    }
+                    TextField("其他理由或補充說明（選填）", text: $why, axis: .vertical)
+                        .lineLimit(3...6)
+                        .focused($focused, equals: .why)
+                        .accessibilityLabel("開版理由補充說明")
+                } header: {
+                    Text("為什麼現有的社群滿足不了？")
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .dismissKeyboardOnTap()
+            .scrollContentBackground(.hidden)
+            .background(Color.groupedPage)
+            .navigationTitle("提議開新社群")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        if hasDraft {
+                            discarding = true
+                        } else {
+                            dismiss()
+                        }
+                    }
+                    .disabled(sending)
+                    .confirmationDialog("放棄這份開版提案草稿？", isPresented: $discarding, titleVisibility: .visible) {
+                        Button("放棄草稿", role: .destructive) { dismiss() }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    GlassConfirmButton(title: "發布", ready: canSubmit, sending: sending) {
+                        focused = nil
+                        Task {
+                            sending = true
+                            if let post = await session.publish(board: 1, title: "開版提議：\(trimmedName)", text: buildBody(), photos: []) {
+                                published(post)
+                                dismiss()
+                            }
+                            sending = false
+                        }
+                    }
+                }
+            }
+            .onAppear { focused = .name }
+        }
+        .interactiveDismissDisabled(hasDraft)
+        .trackDraft(hasDraft)
+        .errorAlert(sheet: true)
+        .onChange(of: session.expiredSignal) {
+            if hasDraft, let uid = session.lastExpiredUserId {
+                session.savedDraft = (uid, Session.DraftSnapshot(kind: .proposal(name: name, reasons: reasons, why: why, scope: scope)))
+                session.error = "登入已失效，草稿已暫存，重新登入後會自動還原。"
+            }
+            dismiss()
+        }
+    }
+}
+
+struct BoardList<Trailing: View>: View {
+    let retapTab: String?
+    let pick: (Int) -> Void
+    let propose: (() -> Void)?
+    @ViewBuilder let trailing: (Board) -> Trailing
+    @Environment(Session.self) private var session
+
+    init(retapTab: String? = nil, propose: (() -> Void)? = nil, pick: @escaping (Int) -> Void, @ViewBuilder trailing: @escaping (Board) -> Trailing) {
+        self.retapTab = retapTab
+        self.propose = propose
+        self.pick = pick
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        let subscribed = session.boards.filter(\.subscribed)
+        let rest = session.boards.filter { !$0.subscribed }
+        ScrollViewReader { proxy in
+            List {
+                if session.boards.isEmpty {
+                    Section {
+                        if !session.boardsLoaded {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("載入社群中…").foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 24)
+                        } else {
+                            VStack(spacing: 12) {
+                                Text("無法載入社群清單。")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                Button("重試") {
+                                    Task { await session.reloadBoards() }
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 24)
+                        }
+                    }
+                    .listRowBackground(Color.clear)
+                } else {
+                    if !subscribed.isEmpty {
+                        Section("已訂閱") {
+                            ForEach(subscribed) { row($0, showDot: true).id($0.id) }
+                        }
+                    }
+                    if !rest.isEmpty {
+                        if subscribed.isEmpty {
+                            Section {
+                                ForEach(rest) { row($0, showDot: false).id($0.id) }
+                            }
+                        } else {
+                            Section("其他社群") {
+                                ForEach(rest) { row($0, showDot: false).id($0.id) }
+                            }
+                        }
+                    }
+                    if let propose {
+                        Section {
+                            Button("提議開新社群", image: .plusBubble, action: propose)
+                        }
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Color.groupedPage)
+            .onChange(of: session.retapCount) {
+                guard let retapTab, session.retapTab == retapTab, let first = subscribed.first?.id ?? rest.first?.id else { return }
+                withAnimation(.easeOut(duration: 0.22)) {
+                    proxy.scrollTo(first, anchor: .top)
+                }
+            }
+            .task {
+                if session.boards.isEmpty {
+                    await session.reloadBoards()
+                }
+            }
+        }
+    }
+
+    private func row(_ board: Board, showDot: Bool) -> some View {
+        HStack(spacing: 12) {
+            Button {
+                pick(board.id)
+            } label: {
+                HStack(spacing: 12) {
+                    Logo(board: board.id)
+                    HStack(spacing: 6) {
+                        Text(board.name)
+                            .font(.body.weight(.semibold))
+                        if showDot && board.hasNew {
+                            Circle()
+                                .fill(Color.coral)
+                                .frame(width: 7, height: 7)
+                                .accessibilityLabel("有新貼文")
+                        }
+                    }
+                    Spacer()
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            trailing(board)
+        }
+    }
+}
+
+extension BoardList where Trailing == EmptyView {
+    init(pick: @escaping (Int) -> Void) {
+        self.init(propose: nil, pick: pick) { _ in EmptyView() }
+    }
+}

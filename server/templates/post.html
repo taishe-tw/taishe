@@ -1,0 +1,46 @@
+{{define "main"}}
+<div class="head">
+<div class="crumbs">
+{{if .BoardName}}<a href="/b/{{.BoardSlug}}"><svg class="back" aria-hidden="true"><use href="#chevron"/></svg>{{template "board-icon" .BoardSlug}}<span>{{.BoardName}}</span></a>{{else}}<a href="/hot"><svg class="back" aria-hidden="true"><use href="#chevron"/></svg><svg class="board-icon flame-icon" aria-hidden="true"><use href="#flame"/></svg><span>熱門</span></a>{{end}}
+{{if and (ne .Post.ParentID 0) (ne .Post.RootID 0) (ne .Post.RootID .Post.ParentID) .Post.RootCode}}<a href="/p/{{.Post.RootCode}}">查看原貼文</a>{{end}}
+{{if or (ne .Post.State "active") (eq .Post.Title "")}}<h1>{{.Title}}</h1>{{end}}
+</div>
+</div>
+{{with .Parent}}<div class="up">{{template "row" (row $ .)}}</div>{{end}}
+{{with row . .Post}}<article class="post">
+<header>
+{{template "avatar" .}}
+{{template "byline" .}}
+</header>
+{{if eq .State "active"}}
+{{with .Title}}<h1 class="post-title">{{linkify . $.Post.Mentions}}</h1>{{end}}
+{{with .Text}}<p class="text">{{linkify . $.Post.Mentions}}</p>{{end}}
+{{if .Photos}}<div class="post-photos{{if eq (len .Photos) 1}} single{{end}}">{{range .Photos}}<a class="photo-link" href="/api/media/{{.Name}}" target="_blank" rel="noopener"><img src="/api/media/{{.Name}}" width="{{.Width}}" height="{{.Height}}" alt="貼文附圖（點擊開啟原圖）"></a>{{end}}</div>{{end}}
+{{with .DisputeNote}}<p class="dispute">{{.}}</p>{{end}}
+{{end}}
+{{if $.Edits}}
+<details class="edits">
+<summary>查看編輯紀錄（{{len $.Edits}} 筆）</summary>
+<ul>
+{{range $.Edits}}<li><time datetime="{{.EditedAt}}">{{taipeiDateTime .EditedAt}}</time>{{if .Title}}<br><strong>{{.Title}}</strong>{{end}}{{if .Text}}<br>{{.Text}}{{end}}{{if .MediaChanged}}<br><em>已更換或移除圖片</em>{{end}}</li>{{end}}
+</ul>
+</details>
+{{end}}
+{{if eq .State "active"}}
+<p class="counts"><button type="button" class="like" popovertarget="get-app"><svg role="img" aria-label="愛心"><use href="#heart"/></svg>{{if .Likes}}{{.Likes}}{{end}}</button><button type="button" popovertarget="get-app"><svg role="img" aria-label="留言"><use href="#bubble"/></svg>{{if .Replies}}{{.Replies}}{{end}}</button></p>
+{{end}}
+</article>
+{{if .ThreadLocked}}<p class="locked">{{if eq .State "hidden"}}此內容目前暫時隱藏審核中，暫時不開放新留言。{{else if and (eq .State "removed") (eq .RemovedRule "發錯主題版")}}此貼文因發錯主題版已移除，這串討論已鎖定，不再開放新留言。{{else if eq .State "removed"}}此內容因違反社群規範已移除並鎖定，不再開放新留言。{{else if eq .RootRemovedRule "發錯主題版"}}這串討論因主貼文發錯主題版已鎖定，不再開放新留言。{{else if ne .RootRemovedRule ""}}這串討論已因違反社群規範鎖定，不再開放新留言。{{else}}這串討論目前暫時隱藏審核中，暫時不開放新留言。{{end}}</p>{{end}}
+{{end}}
+{{if or (and (eq .Post.State "active") (not .Post.ThreadLocked)) (gt (len .Posts) 0)}}
+<nav class="bar" aria-label="留言排序">
+<div class="tabs">
+<a href="{{.BasePath}}?sort=likes"{{if eq .Sort "likes"}} aria-current="true"{{end}}>最多愛心</a>
+<a href="{{.BasePath}}?sort=oldest"{{if eq .Sort "oldest"}} aria-current="true"{{end}}>最早</a>
+<a href="{{.BasePath}}?sort=newest"{{if eq .Sort "newest"}} aria-current="true"{{end}}>最新</a>
+</div>
+</nav>
+{{end}}
+{{range .Posts}}{{template "reply" (row $ .)}}{{else}}{{if and (eq .Post.State "active") (not .Post.ThreadLocked)}}<p class="empty"><svg aria-hidden="true"><use href="#bubble"/></svg>還沒有留言</p>{{end}}{{end}}
+{{template "more" .}}
+{{end}}

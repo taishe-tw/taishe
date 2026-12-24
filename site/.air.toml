@@ -1,0 +1,12 @@
+# 頁面在啟動時才讀，所以 .html 也要重啟；assets 從硬碟直接送，不用
+root = "."
+tmp_dir = "tmp"
+
+[build]
+cmd = "go build -o ./tmp/site ."
+full_bin = "sh -c 'SITE_ADDR=${SITE_ADDR:-:8090} exec ./tmp/site'"
+include_ext = ["go", "html"]
+exclude_dir = ["tmp", "assets"]
+
+[misc]
+clean_on_exit = true

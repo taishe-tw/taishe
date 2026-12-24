@@ -1,0 +1,2 @@
+// Optional per-machine overrides (gitignored), e.g. TAISHE_DEV_HOST = your-mac.local
+#include? "Local.xcconfig"

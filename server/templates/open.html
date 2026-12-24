@@ -1,0 +1,96 @@
+{{define "main"}}
+<main>
+<div class="page-head">
+<h1>公開數據</h1>
+<p class="lead">全站成長數字、政府與司法機關依法調取統計、財務收支與開源程式碼皆公開於此頁。成長數據按台北時間逐日彙總，每 5 分鐘更新一次，不追蹤任何個人瀏覽或上線紀錄。最後更新：{{.Open.UpdatedAt}}。</p>
+</div>
+
+<section class="stat-summary" aria-label="全站總覽">
+<div class="kpi-card">
+<p class="kpi-label">有效已驗證帳號</p>
+<p class="kpi-value">{{comma .Open.TotalUsers}}</p>
+<p class="kpi-delta">近 30 天 +{{comma .Open.Users30d}}</p>
+</div>
+<div class="kpi-card">
+<p class="kpi-label">累計公開貼文</p>
+<p class="kpi-value">{{comma .Open.TotalPosts}}</p>
+<p class="kpi-delta">近 30 天 +{{comma .Open.Posts30d}}</p>
+</div>
+<div class="kpi-card">
+<p class="kpi-label">累計公開留言</p>
+<p class="kpi-value">{{comma .Open.TotalReplies}}</p>
+<p class="kpi-delta">近 30 天 +{{comma .Open.Replies30d}}</p>
+</div>
+</section>
+
+<noscript><p class="stat-sub">請開啟 JavaScript 以檢視互動圖表。</p></noscript>
+
+<section class="chart-card" aria-labelledby="users-heading">
+<div class="chart-head">
+<div>
+<h2 id="users-heading">有效已驗證帳號數</h2>
+<p class="stat-sub">近 30 天新增 {{comma .Open.Users30d}} 個帳號</p>
+</div>
+</div>
+<div class="chart-box">
+<canvas id="chart-users" role="img" aria-label="近 30 天有效已驗證帳號數趨勢圖，目前共 {{comma .Open.TotalUsers}} 個帳號，近 30 天新增 {{comma .Open.Users30d}} 個。"></canvas>
+</div>
+</section>
+
+<section class="chart-card" aria-labelledby="activity-heading">
+<div class="chart-head">
+<div>
+<h2 id="activity-heading">公開貼文與留言數</h2>
+<p class="stat-sub">近 30 天新增 {{comma .Open.Posts30d}} 篇貼文・{{comma .Open.Replies30d}} 則留言</p>
+</div>
+<p class="legend"><span><i class="sw sw-post" aria-hidden="true"></i>貼文</span><span><i class="sw sw-reply" aria-hidden="true"></i>留言</span></p>
+</div>
+<div class="chart-box">
+<canvas id="chart-activity" role="img" aria-label="近 30 天每日公開貼文與留言數長條圖，累計 {{comma .Open.TotalPosts}} 篇貼文與 {{comma .Open.TotalReplies}} 則留言。"></canvas>
+</div>
+</section>
+
+<section class="qa" id="gov">
+<h2><a href="#gov">政府與司法機關依法調取統計</a></h2>
+{{if .Open.GovTotal}}
+<p>台社逐案記錄所有政府或司法機關的資料調取請求，累計收到 <strong>{{comma .Open.GovTotal}}</strong> 件，其中依法提供資料 <strong>{{comma .Open.GovDisclosed}}</strong> 件（審查分級原則見<a href="/terms#legal-requests">服務條款</a>）。</p>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th scope="col">月份</th>
+<th scope="col">收到件數</th>
+<th scope="col">依法提供</th>
+<th scope="col">未提供或拒絕</th>
+</tr>
+</thead>
+<tbody>
+{{range .Open.GovMonths}}
+<tr>
+<th scope="row">{{.Month}}</th>
+<td data-label="收到件數">{{comma .Total}}</td>
+<td data-label="依法提供">{{comma .Disclosed}}</td>
+<td data-label="未提供或拒絕">{{comma .Rejected}}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{else}}
+<p>台社逐案記錄所有政府或司法機關的資料調取請求，截至目前累計收到 <strong>0</strong> 件（審查分級原則見<a href="/terms#legal-requests">服務條款</a>）。</p>
+{{end}}
+</section>
+
+<section class="qa" id="finance">
+<h2><a href="#finance">財務收支</a></h2>
+<p>台社不放廣告，也沒有外部投資人。目前無商業收入，主機與網域等基礎設施費用由營運方自行負擔。開始產生收支後，各項收入來源與主要支出將定期公開於此頁。</p>
+</section>
+
+<section class="qa" id="code">
+<h2><a href="#code">開源程式碼</a></h2>
+<p>台社的後端 API、iOS App 與官網程式碼皆採 Apache-2.0 授權開源，讓所有人都能檢驗驗證流程、隱私邊界與實際運作。</p>
+</section>
+
+<script id="open-data" type="application/json">{{.Open.DaysJSON}}</script>
+</main>
+{{end}}

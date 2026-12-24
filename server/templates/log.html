@@ -1,0 +1,28 @@
+{{define "main"}}
+<main>
+<div class="page-head">
+<h1>違規處置紀錄</h1>
+<p class="lead">全站所有違規處置一律去識別化公開，不揭露帳號名稱、檢舉人與違規原文，供所有人查驗平台是否維持一致標準。累計違規處置 {{comma .LogTotal}} 筆，其中申訴成立已撤銷 {{comma .LogOverturn}} 筆。</p>
+</div>
+{{if .CaseFilter}}
+<div class="log-filter">
+<span>目前篩選案件編號：<code>{{.CaseFilter}}</code></span>
+<a href="/log">查看全部紀錄</a>
+</div>
+{{end}}
+{{if .Logs}}
+<ol class="log-list">
+{{range .Logs}}
+<li class="log-item" id="{{.CaseCode}}">
+<p class="log-meta"><code>{{.CaseCode}}</code><span>{{taipeiDate .Date}}</span><span>{{.Board}}</span><span>{{.Rule}}</span><span>{{actionLabel .Action}}</span></p>
+<p class="log-summary">{{.Summary}}</p>
+{{if .AppealStatus}}<p class="log-appeal">申訴狀態：{{appealLabel .AppealStatus}}</p>{{end}}
+</li>
+{{end}}
+</ol>
+{{if .Next}}<a class="more" href="/log?after={{.Next}}">更早的紀錄</a>{{end}}
+{{else}}
+<p class="empty"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="m8.6 12.2 2.3 2.3 4.7-4.9" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>{{if .CaseFilter}}找不到編號為 {{.CaseFilter}} 的違規處置紀錄。{{else}}目前沒有違規處置紀錄。{{end}}</p>
+{{end}}
+</main>
+{{end}}

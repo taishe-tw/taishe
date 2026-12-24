@@ -1,0 +1,384 @@
+{{define "main"}}
+{{template "topbar" .}}
+
+<main>
+<div class="page-head">
+<div class="page-title-row">
+<h1>台社隱私政策</h1>
+<a class="chip version-chip" href="#versions" aria-label="版本 v1.0，2027 年 1 月 1 日生效，前往版本紀錄">v1.0</a>
+</div>
+<p class="lead">本政策依中華民國《個人資料保護法》第 8 條，說明台社如何蒐集、處理、利用與保護你的個人資料，請搭配<a href="/terms">服務條款</a>閱讀。</p>
+</div>
+
+<div class="tldr" id="summary">
+<p>台社只留維持社群與法定安全所需的最少資料，不存你的護照姓名、照片與證件號碼，也不追蹤閱讀習慣。</p>
+</div>
+
+<section class="qa" id="controller">
+<h2><a href="#controller">1. 蒐集主體、法定告知與法律依據</a></h2>
+<p>本服務以中華民國（台灣）境內使用者為主要服務對象，依中華民國《個人資料保護法》及相關法令蒐集、處理與利用個人資料。</p>
+<ul>
+<li id="priv-controller"><strong>蒐集主體</strong>：本服務目前由許煜廷營運。未來移轉給依法設立的公司法人時，將依<a href="/terms#operator-transfer">服務條款第 1 條</a>至少提前 <strong>30 天</strong>公告並發送站內通知，載明新主體名稱、統一編號、登記地址與聯絡資訊。</li>
+<li id="priv-purpose"><strong>蒐集特定目的</strong>：提供台社公開社群服務、執行一人一帳號護照驗證、維護帳號與系統安全、處理檢舉爭議與違規處置、配合依法調取與案件證據保全、產製去識別化公開統計，以及履行法定義務。</li>
+<li id="priv-categories"><strong>蒐集個人資料類別</strong>：包含帳號與個人檔案（含條款與法定代理人同意紀錄）、驗證當下僅於伺服器記憶體短暫經手後丟棄的護照資料（姓名、出生日期、性別、國籍與證件號碼）、由此單向算出的加密代碼與護照效期日期、推播裝置位址、防濫用限速用的記憶體連線 IP、發文與傳圖時的 <strong>7 天</strong>連線 IP、你的貼文留言與互動設定、檢舉處置與申訴紀錄，以及你主動來信或依《著作權法》提出通知時提供的聯絡資訊。</li>
+<li id="priv-usage"><strong>利用期間、地區、對象及方式</strong>：
+  <ul>
+  <li id="usage-period"><strong>期間</strong>：依第 4 條各類資料保存期間，於目的消失或刪除帳號後依規定清除。</li>
+  <li id="usage-region"><strong>地區</strong>：主要於中華民國（台灣）境內處理與儲存。圖片安全掃描於日本東京處理，維運告警經美國節點發送，推播與聯絡信箱經由 Apple 境外節點傳輸，詳見第 5 條。</li>
+  <li id="usage-recipients"><strong>對象</strong>：台社營運主體、第 5 條所列受託服務商，以及依第 5 條例外提供之機關、保密律師或著作權爭議相對人。</li>
+  <li id="usage-method"><strong>方式</strong>：由台社伺服器程式自動處理。檢舉、申訴、權利爭議與個資查詢請求則由營運者人工檢視處理。</li>
+  </ul>
+</li>
+<li id="priv-rights-pointer"><strong>當事人權利與行使方式</strong>：你依《個人資料保護法》第 3 條得行使查詢閱覽、複製本、更正補充、停止利用與刪除等權利，詳細方式與法定例外見<a href="#rights">第 6 條</a>。</li>
+<li id="priv-refusal"><strong>不提供資料的影響</strong>：未登入訪客不需建立帳號即可瀏覽公開討論，但伺服器仍會在記憶體短暫處理連線 IP 以防濫用。若不完成護照驗證與建立帳號，將無法發文、留言、按愛心、訂閱、儲存或檢舉。</li>
+<li id="priv-sensitive"><strong>特種個人資料範圍</strong>：台社不主動蒐集《個人資料保護法》第 6 條所稱病歷、醫療、基因、性生活、健康檢查或犯罪前科等特種個人資料。若使用者於公開內容、檢舉或爭議來信中主動揭露，台社僅於履行法定移除、安全審核或存證義務的必要範圍內處理。</li>
+</ul>
+
+<h3 id="priv-legal-basis">處理個人資料的法律依據</h3>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th scope="col">法律依據（個資法第 19 條）</th>
+<th scope="col">對應資料與用途</th>
+<th scope="col">撤回或停止方式</th>
+</tr>
+</thead>
+<tbody>
+<tr id="basis-contract">
+<th scope="row">服務契約關係</th>
+<td data-label="對應資料與用途">護照驗證與加密代碼、帳號與個人檔案、貼文留言與互動設定、通行密鑰與推播裝置位址、檢舉與申訴紀錄，以及防濫用限速與發文傳圖 <strong>7 天</strong>連線 IP。</td>
+<td data-label="撤回或停止方式">可隨時於 App 內修改資料、刪文、關閉推播或刪除帳號，例外保留項目見第 4 條。</td>
+</tr>
+<tr id="basis-law">
+<th scope="row">法律明文規定</th>
+<td data-label="對應資料與用途">兒少性剝削、性侵害、家暴性影像與選罷法深偽影音的法定存證，著作權通知與回復通知資料，以及個資安全事故應變紀錄。</td>
+<td data-label="撤回或停止方式">屬法定義務，於法定保存期間屆滿前無法請求提前刪除。</td>
+</tr>
+<tr id="basis-consent">
+<th scope="row">你的明確同意</th>
+<td data-label="對應資料與用途">上傳大頭貼或貼文圖片前，於 App 內同意將圖片即時送往日本東京 AWS Rekognition 進行安全掃描。</td>
+<td data-label="撤回或停止方式">可不上傳圖片，登出或刪除帳號即清除本機同意紀錄，下次傳圖須重新確認。</td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<h3 id="pdpa-codes">法務部法定特定目的與資料類別代號對照</h3>
+<p class="note"><strong>特定目的代號</strong>：090 消費者、客戶管理與服務、135 資（通）訊服務、136 資（通）訊與資料庫管理、137 資通安全與管理、157 調查、統計與研究分析。<br><strong>資料類別代號</strong>：C001 辨識個人者（<code>@帳號</code>、顯示名稱、大頭貼、暫存護照姓名、推播裝置位址、連線 IP、主動聯繫與著作權通知資料）、C003 政府資料中之辨識者（暫存身分證字號或護照號碼、加密代碼）、C011 個人描述（暫存護照出生日期、性別與國籍）、C132 未分類之資料（公開內容、編輯紀錄、互動設定、通知、檢舉、處置與申訴紀錄）。</p>
+</section>
+
+<section class="qa" id="collected">
+<h2><a href="#collected">2. 資料三層清單與「誰看得到」</a></h2>
+<p>為讓你一眼分清哪些資料台社完全沒碰過、哪些只經過伺服器記憶體、哪些實際存進資料庫以及誰看得到，以下分為三層揭露：</p>
+
+<h3 id="layer-never">第一層：台社不接觸、不讀取也不儲存</h3>
+<p>台社目前不讀取也不儲存護照晶片裡的照片。日後若因防複製需求考慮變更，必先公開討論並重新取得你的同意。台社也不蒐集傳統密碼、通訊錄、精確 GPS 定位，以及你的住址、電話號碼與電子信箱。只有在你主動寫信聯繫，或依《著作權法》提出侵權通知與回復通知時，才會收到你提供的聯絡資訊。此外，台社不記錄你看過哪些貼文，應用程式存取日誌只記路由樣板、狀態碼與回應時間，不記個別貼文或個人頁路徑。</p>
+
+<h3 id="layer-memory">第二層：只在伺服器記憶體短暫經手，不寫入資料庫或一般日誌</h3>
+<ul>
+<li id="mem-passport"><strong>護照機讀文字與數位簽章</strong>：驗證當下透過加密連線傳送至台北伺服器的資料頁兩行機讀文字（<code>DG1</code>，含姓名、出生日期、性別、國籍、護照號碼、效期與身分證字號）及外交部數位簽章（<code>SOD</code>）。伺服器僅在記憶體即時驗章並算出加密代碼，驗完立即釋放，絕不寫入資料庫、檔案或日誌。資料庫只留加密代碼、護照效期日期與身分分類標記。</li>
+<li id="mem-ip"><strong>瀏覽、閱讀與防刷限速用的連線 IP</strong>：閱讀公開內容、按愛心與一般防刷限速的連線 IP 僅於應用程式記憶體中短暫處理，最長約 <strong>24 小時</strong>並每小時清理過期紀錄，永遠不寫入資料庫或一般存取日誌。只有發文、留言、編輯與上傳圖片當下的連線 IP 會獨立保存 <strong>7 天</strong>，見下方第三層與第 4 條。底層網路傳輸、伺服器異常錯誤日誌或雲端防禦層仍可能短暫處理連線位址。</li>
+</ul>
+
+<h3 id="layer-stored">第三層：實際儲存在資料庫或信箱（含誰看得到）</h3>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th scope="col">資料項目</th>
+<th scope="col">誰看得到</th>
+<th scope="col">內容與用途</th>
+</tr>
+</thead>
+<tbody>
+<tr id="data-public">
+<th scope="row">公開個人檔案與公開內容</th>
+<td data-label="誰看得到">所有人（含網頁版訪客）、台社營運者，以及<a href="/terms#gov-tiers">依法調取的機關</a>。</td>
+<td data-label="內容與用途">不可改的 <code>@帳號</code>、選填顯示名稱、自我介紹、大頭貼、加入時間、公開貼文與留言、公開編輯紀錄、附圖檔名與尺寸，用於呈現社群討論。</td>
+</tr>
+<tr id="data-governance">
+<th scope="row">帳號與治理狀態</th>
+<td data-label="誰看得到">不對外公開。本人可見自身禁言、停權與身分標記狀態，台社營運者與<a href="/terms#gov-tiers">依法調取的機關</a>可見。</td>
+<td data-label="內容與用途">同意的條款版本號、未成年法定代理人同意紀錄、身分分類標記、累犯階數、最近違規時間、禁言到期日、停權原因，以及 <code>@帳號</code> 遭收回待重設期間暫存的原名稱，用於規則執法與合約佐證。</td>
+</tr>
+<tr id="data-auth">
+<th scope="row">驗證與登入憑證</th>
+<td data-label="誰看得到">不對外公開。本人可在設定頁查看通行密鑰裝置型別與時間，台社營運者與<a href="/terms#gov-tiers">依法調取的機關</a>可見資料庫紀錄。</td>
+<td data-label="內容與用途">加密代碼、護照效期日期、<strong>180 天</strong>內的護照驗證嘗試紀錄（含時間、結果與對應帳號）、通行密鑰公鑰與裝置型別（例如 <code>iPhone</code>，不讀自訂裝置名）及建立與最後使用時間、備用碼單向驗證值、登入權杖單向驗證值、推播裝置位址與裝置專屬加密金鑰。</td>
+</tr>
+<tr id="data-private">
+<th scope="row">私人互動與設定</th>
+<td data-label="誰看得到">僅本人、台社營運者與<a href="/terms#gov-tiers">依法調取的機關</a>。對其他使用者完全保密。</td>
+<td data-label="內容與用途">主題訂閱與各版最後造訪時間、熱門頁隱藏社群、通知與 <code>@</code> 提到偏好、單篇靜音、私人儲存、封鎖名單與站內通知。</td>
+</tr>
+<tr id="data-likes">
+<th scope="row">按愛心紀錄</th>
+<td data-label="誰看得到">僅本人、台社營運者與<a href="/terms#gov-tiers">依法調取的機關</a>。其他使用者與貼文作者永不看到名單。</td>
+<td data-label="內容與用途">防止同一人重複按愛心，並供本人在個人頁「愛心」分頁回顧。</td>
+</tr>
+<tr id="data-write-ip">
+<th scope="row">發文與傳圖時的連線 IP</th>
+<td data-label="誰看得到">不對外公開。僅台社營運者與<a href="/terms#gov-tiers">依法調取的機關</a>可見。</td>
+<td data-label="內容與用途">發文、留言、編輯與上傳圖片（含大頭貼與尚未發布的草稿圖）當下的連線 IP 與時間，獨立保存 <strong>7 天</strong>後自動清除，用於協助違法案件偵辦與配合依法調取。尚未發布的草稿圖滿 <strong>24 小時</strong>清除時，其連線 IP 會同步刪除。閱讀、瀏覽與按愛心永遠不記錄 IP。</td>
+</tr>
+<tr id="data-moderation">
+<th scope="row">檢舉、處置、申訴與存證</th>
+<td data-label="誰看得到">當事人可見自身案件與結果，台社營運者與<a href="/terms#gov-tiers">依法調取的機關</a>可見。檢舉人對一般使用者與被檢舉人保密。</td>
+<td data-label="內容與用途">檢舉人、檢舉類別與補充說明、凍結快照、違規處置紀錄、申訴內容與複核結果，以及依法或依約凍結的存證副本，凍結範圍見<a href="#ret-holds">第 4 條分流總表</a>。公開頁 <code>/log</code> 只顯示去識別化摘要。</td>
+</tr>
+<tr id="data-contact-mail">
+<th scope="row">主動來信與著作權通知</th>
+<td data-label="誰看得到">台社營運者與<a href="/terms#gov-tiers">依法調取的機關</a>。著作權回復通知依法律規定轉送原權利人。</td>
+<td data-label="內容與用途">寄至 <a href="mailto:contact@taishe.tw">contact@taishe.tw</a> 的信箱、內文與附件，以及依《著作權法》提出通知或回復通知的真實姓名、地址、聯絡方式與證明文件。</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="note"><strong>營運者存取方式</strong>：台社不開設線上網頁管理後台。目前僅由營運者透過加密連線與本機治理工具存取資料庫，用於處理檢舉、申訴、權利爭議與系統維運。</p>
+</section>
+
+<section class="qa" id="passport">
+<h2><a href="#passport">3. 護照驗證與加密代碼的法律定性</a></h2>
+<p>驗證時僅在台社 iOS App 讀取護照資料頁最下方兩行機讀文字（<code>DG1</code>）與外交部數位簽章（<code>SOD</code>），目前不讀取晶片裡的照片。台社不會儲存你的姓名、照片或證件號碼。</p>
+<ul>
+<li id="passport-how"><strong>加密代碼如何產生</strong>：台北伺服器核對外交部數位簽章通過的當下，會把晶片裡的身分證字號（晶片未載身分證字號的護照改用護照號碼）加上獨立金鑰，執行單向運算（HMAC-SHA256）轉成一組加密代碼存入資料庫。原始護照資料隨即自記憶體釋放、不寫入日誌，技術細節見<a href="/verify/details">護照驗證完整技術說明</a>。</li>
+<li id="passport-key"><strong>金鑰保管限制</strong>：這把金鑰與資料庫備份分開存放，即使資料庫備份單獨外洩，缺少金鑰也無法對照出證件號碼。運作中的現行資料庫與金鑰位於同一台主機環境，台社絕不對整台主機硬碟製作快照。</li>
+<li id="passport-pdpa"><strong>明確認定為個人資料</strong>：這組加密代碼對台社屬於個人資料。台社握有計算金鑰，台灣身分證字號的組合又有限，握有金鑰者將所有可能字號逐一運算就能對回帳號，不需事先有名單。此認定參照憲法法庭 111 年憲判字第 13 號判決與個人資料保護委員會籌備處 114 年 10 月 3 日函釋意旨。這組代碼僅用於落實一人一帳號、刪帳冷卻、新護照覆蓋與異常偵測。</li>
+<li id="passport-limit"><strong>雙向對照能力的限制</strong>：如果金鑰與資料庫同時外洩，或機關依法調取，技術上可以雙向對照。既能把帳號對應的加密代碼反推出證件號碼，也能拿著特定人的證件號碼搭配金鑰查出該人是否註冊以及對應哪一個帳號。台社沒有你的姓名、照片與住址，但司法或警察機關取得證件號碼後，可透過政府資料查出你的身分。</li>
+</ul>
+</section>
+
+<section class="qa" id="retention">
+<h2><a href="#retention">4. 保存期間、刪除淘汰與存證分流</a></h2>
+<p>除法律規定或為執行安全與存證目的所必要者外，台社不長期囤積已刪除的個人資料。各類一般資料的保存期間與淘汰方式如下：</p>
+
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th scope="col">資料類別</th>
+<th scope="col">保存期間與淘汰方式</th>
+</tr>
+</thead>
+<tbody>
+<tr id="ret-account">
+<th scope="row">帳號資料與公開內容</th>
+<td data-label="保存期間與淘汰方式">帳號存續期間持續保存。自行刪文或刪除帳號時立即自現行資料庫移除，先前發給他人的回覆、<code>@提到</code> 與愛心里程碑站內通知同步清除。公開貼文與有子回覆的留言清空作者、原文與編輯紀錄後留「已刪除」標示，無子回覆的留言直接消失。</td>
+</tr>
+<tr id="ret-draft-media">
+<th scope="row">已上傳未發布的草稿圖片</th>
+<td data-label="保存期間與淘汰方式">上傳後未附加於任何貼文、留言或大頭貼的圖片，滿 <strong>24 小時</strong>由系統自動清除，其連線 IP 同步刪除。</td>
+</tr>
+<tr id="ret-backups">
+<th scope="row">系統備份與圖片舊版本</th>
+<td data-label="保存期間與淘汰方式">資料庫連續備份與本機部署快照設計保留 <strong>7 天</strong>，視雲端非同步清理排程最長約 <strong>14 天</strong>完成淘汰。S3 圖片舊版本設計保留 <strong>14 天</strong>，視排程最長約 <strong>21 天</strong>完成淘汰。</td>
+</tr>
+<tr id="ret-cooldown">
+<th scope="row">刪帳號後的加密代碼冷卻</th>
+<td data-label="保存期間與淘汰方式">一般刪除帳號暫留加密代碼 <strong>30 天</strong>，禁言期間刪除帳號暫留至禁言期滿日加 <strong>30 天</strong>，期滿日取整至當日結束後由系統自動清除。若於涉及初犯永久停權之重大違規審核期間刪帳並經台社追認處置，加密代碼改為永久留存以禁止該身分再註冊。</td>
+</tr>
+<tr id="ret-write-ip">
+<th scope="row">發文與傳圖時的連線 IP</th>
+<td data-label="保存期間與淘汰方式">依<a href="#data-write-ip">第 2 條</a>所記錄的連線 IP 與時間，獨立保存 <strong>7 天</strong>後由系統自動清除，刪文或刪除帳號不會提前清除。尚未發布的草稿圖於滿 <strong>24 小時</strong>清除時，其連線 IP 同步清除。</td>
+</tr>
+<tr id="ret-tombstone">
+<th scope="row">已刪除或收回的 <code>@帳號</code></th>
+<td data-label="保存期間與淘汰方式">永久保留不開放再次註冊以防冒充，申訴成立撤銷收回者除外。一般刪帳與一般違規處置絕不另存已刪 <code>@帳號</code> 與加密代碼的對應。</td>
+</tr>
+<tr id="ret-suspended">
+<th scope="row">永久停權帳號</th>
+<td data-label="保存期間與淘汰方式">停權期間持續保留加密代碼、原 <code>@帳號</code>、登入停權狀態頁所需的通行密鑰與備用碼驗證值，以及處置與申訴紀錄。滿 <strong>180 天</strong>且無待審申訴或未到期存證時，自動清除其餘公開檔案、內容原文、未凍結圖片與全部個人互動紀錄。</td>
+</tr>
+<tr id="ret-logs-reports">
+<th scope="row">公開處置紀錄、檢舉與申訴</th>
+<td data-label="保存期間與淘汰方式"><code>/log</code> 僅載明案件編號、日期、版別、條款、處置類型、去識別化摘要與申訴結果，不含 <code>@帳號</code> 與原文，永久保留供公眾檢驗。檢舉判定未違規時立即清空該筆內容快照，其餘已結案檢舉的快照與補充說明於建立滿 <strong>180 天</strong>後清空，僅留類別與結果供治理稽核，刪帳時解除帳號關聯。申訴紀錄於帳號存續期間保留，刪帳時一併清除。</td>
+</tr>
+<tr id="ret-passport-attempts">
+<th scope="row">護照驗證嘗試紀錄</th>
+<td data-label="保存期間與淘汰方式">記錄每次驗證的時間、結果與對應帳號，刪帳時解除帳號關聯，保留 <strong>180 天</strong>後由系統自動清除，供帳號安全防護與異常追蹤。</td>
+</tr>
+<tr id="ret-tokens-notif">
+<th scope="row">登入權杖、通知與推播佇列</th>
+<td data-label="保存期間與淘汰方式">登入權杖效期 <strong>90 天</strong>。一般站內通知保留 <strong>90 天</strong>且每人最多 <strong>200 則</strong>，帳號安全與處置通知保留至刪除帳號。暫存推播佇列於 <strong>24 小時</strong>內清除。</td>
+</tr>
+<tr id="ret-gov-mail">
+<th scope="row">來信、調取清冊與事故紀錄</th>
+<td data-label="保存期間與淘汰方式">一般諮詢與通報信件於處理結案後最長 <strong>180 天</strong>刪除。若誤收私密影像或證件附件，於審核確認後立即自信箱刪除。權利爭議與著作權往來文件留存至結案或法定請求權時效必要期間後刪除。機關調取去識別化統計清冊長期保存供公開透明報告。個資安全事故調查與應變紀錄依法至少保存 <strong>5 年</strong>。</td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<h3 id="ret-holds">存證分流總表</h3>
+<p>下表是台社所有凍結存證機制的唯一完整清單。僅涉及重大安全或違法風險時，存證副本才會一併凍結當時的<strong>三項識別資料</strong>（推播裝置位址、加密代碼與尚在 <strong>7 天</strong>內的發文與傳圖連線 IP）：</p>
+
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th scope="col">觸發情境</th>
+<th scope="col">凍結內容</th>
+<th scope="col">是否凍結三項識別資料</th>
+<th scope="col">保存期限與解除條件</th>
+</tr>
+</thead>
+<tbody>
+<tr id="hold-row-normal">
+<th scope="row">一般自行刪除（無涉案）</th>
+<td data-label="凍結內容">不建立存證。</td>
+<td data-label="是否凍結三項識別資料">否。</td>
+<td data-label="保存期限與解除條件">即時自現行資料庫清除，備份隨淘汰週期自然清除。</td>
+</tr>
+<tr id="hold-row-wrong-board">
+<th scope="row">發錯主題版移除</th>
+<td data-label="凍結內容">不建立獨立存證副本，僅留移除後的原文。</td>
+<td data-label="是否凍結三項識別資料">否。</td>
+<td data-label="保存期限與解除條件">原文於滿 <strong>180 天</strong>且無待審申訴或未到期存證時自動清除。</td>
+</tr>
+<tr id="hold-row-general">
+<th scope="row">一般違規檢舉、權利爭議通知與一般違規處置</th>
+<td data-label="凍結內容">凍結該筆原文、編輯紀錄、圖片與當下 <code>@帳號</code>。</td>
+<td data-label="是否凍結三項識別資料">否。</td>
+<td data-label="保存期限與解除條件">保留 <strong>180 天</strong>自動清除。一般違規檢舉經審核判定未違規時，該筆檢舉建立的存證副本與圖片凍結立即解除。若同一內容另有其他未到期存證，則依該存證期限留存。遭移除的原文於滿 <strong>180 天</strong>且無待審申訴或存證時清除。</td>
+</tr>
+<tr id="hold-row-urgent">
+<th scope="row">六類重大安全與違法檢舉（兒少、私密影像、暴力、自殘、肉搜、詐騙與違法管制商品）</th>
+<td data-label="凍結內容">凍結該筆原文、編輯紀錄、圖片與當下 <code>@帳號</code>。</td>
+<td data-label="是否凍結三項識別資料"><strong>是</strong>（檢舉當下凍結）。</td>
+<td data-label="保存期限與解除條件">保留 <strong>180 天</strong>自動清除。若經審核判定未違規，該筆檢舉存證連同三項識別資料立即解除並清除。若審核改判為非重大違規，亦立即剝除存證內的三項識別資料。</td>
+</tr>
+<tr id="hold-row-authority">
+<th scope="row">機關依法通知存證，或重大犯罪被害人通報手動存證</th>
+<td data-label="凍結內容">凍結目標貼文、留言或個人檔案快照與附圖。</td>
+<td data-label="是否凍結三項識別資料"><strong>是</strong>。</td>
+<td data-label="保存期限與解除條件">原則保留 <strong>180 天</strong>自動清除，遇法定要求更長或依法申請延長者依該期限留存。</td>
+</tr>
+<tr id="hold-row-suspend">
+<th scope="row">帳號永久停權處置</th>
+<td data-label="凍結內容">凍結處置目標內容、個人檔案快照與附圖。</td>
+<td data-label="是否凍結三項識別資料">僅限重大違法條款（規則 5 蓄意肉搜、規則 10 至 14）為<strong>是</strong>，其餘（如多開分身或著作權三次侵權）為否。</td>
+<td data-label="保存期限與解除條件">存證副本保留 <strong>180 天</strong>自動清除。維持停權效力所需的最小欄位另依上表規定留存。</td>
+</tr>
+<tr id="hold-row-election">
+<th scope="row">選罷法深偽影音書面請求</th>
+<td data-label="凍結內容">依《公職人員選舉罷免法》第 51 條之 3 或《總統副總統選舉罷免法》第 47 條之 3 保存指定資料。</td>
+<td data-label="是否凍結三項識別資料"><strong>是</strong>（接獲候選人檢附警察機關鑑識資料的書面請求並手動存證時凍結）。</td>
+<td data-label="保存期限與解除條件">依法留存 <strong>6 個月</strong>，涉訴訟者延長至裁判確定後 <strong>3 個月</strong>。</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="qa" id="third-party">
+<h2><a href="#third-party">5. 外部受託服務、揭露例外與手機本機儲存</a></h2>
+<p>台社絕不出售你的個人資料。除下列六種情形外，台社不會將個人資料提供給第三方：</p>
+<ol>
+<li>下表所列的受託基礎設施服務商。</li>
+<li>依<a href="/terms#gov-tiers">服務條款第 8 條</a>配合司法、警察或主管機關依法調取。</li>
+<li>依《著作權法》將侵權通知或回復通知轉送相對人。</li>
+<li>涉及兒少性剝削、急迫生命身體安全威脅或法令明文規定時，主動通報主管機關或警察機關。</li>
+<li>為處理特定法律爭議、訴訟或主管機關調查，在必要最小範圍內委任並交付負有法定保密義務的執業律師或其他專業顧問。</li>
+<li>依<a href="/terms#operator-transfer">服務條款第 1 條</a>將本服務移轉給新營運主體。</li>
+</ol>
+
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th scope="col">受託服務與地區</th>
+<th scope="col">處理資料與隱私限制</th>
+</tr>
+</thead>
+<tbody>
+<tr id="vendor-aws-tw">
+<th scope="row">AWS 台北區（<code>ap-east-2</code>，台灣）</th>
+<td data-label="處理資料與隱私限制">承載主機、資料庫、連續備份與私有圖片儲存（S3）。瀏覽器與 App 載入公開圖片時，透過 <strong>5 分鐘</strong>效期的簽名連結直接向 AWS S3 讀取圖片，過程中 AWS 會看到你的連線 IP。App 轉址讀取圖片時不會附帶登入權杖。</td>
+</tr>
+<tr id="vendor-aws-jp">
+<th scope="row">AWS 東京區（<code>ap-northeast-1</code>，日本）</th>
+<td data-label="處理資料與隱私限制">你上傳的大頭貼與貼文圖片會即時送往 AWS Rekognition 檢查露骨色情、裸露與真實血腥暴力。依 AWS 官方文件，該即時審核介面不保存圖片本體，台社也已設定退出政策，不授權 AWS 將圖片用於模型訓練或服務改善。</td>
+</tr>
+<tr id="vendor-aws-us">
+<th scope="row">AWS 美國維吉尼亞州（<code>us-east-1</code>，美國）</th>
+<td data-label="處理資料與隱私限制">承載系統斷線、六類重大安全與違法檢舉及處置申訴的即時維運告警（SNS）。告警訊息只包含內部檢舉或申訴編號、目標編號、類別與狀態，絕不包含貼文內容、<code>@帳號</code> 或檢舉人個資。</td>
+</tr>
+<tr id="vendor-apple-apns">
+<th scope="row">Apple 推播服務（APNs，境外節點）</th>
+<td data-label="處理資料與隱私限制">通知正文由台社伺服器以每台裝置專屬金鑰加密後送交 Apple，抵達手機後再解密顯示。Apple 無法讀取通知正文，台社伺服器於加密前看得到正文。Apple 仍會處理推播裝置位址、送達時間與未讀紅點數。依 Apple 執法指引，執法機關憑法院令狀可透過推播裝置位址向 Apple 查詢對應的 Apple ID。</td>
+</tr>
+<tr id="vendor-apple-mail">
+<th scope="row">Apple iCloud+ 聯絡信箱（境外節點）與 App Store</th>
+<td data-label="處理資料與隱私限制">寄往 <code>contact@taishe.tw</code> 的郵件與附件經由 Apple iCloud 伺服器於境外處理與儲存，該通道並非端對端加密。Apple 同時提供 App Store 下載與 TestFlight 測試管道。</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="note"><strong>第三方直接調取限制</strong>：執法或司法機關亦可能依法直接向 AWS、Apple 等第三方服務商調取其端點持有的連線或帳號紀錄，該類直接調取台社未必知情。</p>
+
+<ul>
+<li id="no-cookies"><strong>零 Cookie 與零第三方追蹤</strong>：台社網站不使用任何 Cookie，不載入任何第三方腳本或外部字型。網站與行動應用程式均不嵌入任何第三方廣告、數據分析或社群追蹤 SDK。</li>
+<li id="local-storage"><strong>iOS App 本機儲存</strong>：
+  <ul>
+  <li id="local-keychain"><strong>系統鑰匙圈（Keychain）</strong>：保存登入憑證、帳號名片快取、尚未確認保存的備用碼，以及裝置專屬推播解密金鑰。登出或刪除帳號時會一併清除上述全部四項。若未登出而直接移除 App，依 iOS 系統機制，鑰匙圈資料仍可能殘留於裝置本機。</li>
+  <li id="local-defaults"><strong>系統本機設定（UserDefaults）</strong>：保存熱門頁排序、時間範圍、列表顯示模式、台社版說明提示紀錄、註冊流程進度、推播裝置位址與圖片掃描同意狀態。登出或刪除帳號時會清除推播裝置位址、圖片掃描同意與註冊流程狀態，列表顯示偏好與說明提示紀錄留在本機。</li>
+  <li id="local-cache"><strong>系統快取與暫存</strong>：App 不額外記錄你看過哪些貼文。手機上的系統網路與圖片快取、已送達通知與匯出暫存檔，都在登出或刪除帳號時一併清除。</li>
+  </ul>
+</li>
+</ul>
+</section>
+
+<section class="qa" id="rights">
+<h2><a href="#rights">6. 你的個資權利與行使方式</a></h2>
+<p>依中華民國《個人資料保護法》第 3 條，你對台社保有的個人資料有權請求查詢或閱覽、製給複製本、補充或更正、停止蒐集處理或利用，以及刪除。依第 13 條與第 14 條，台社受理查詢、閱覽或製給複製本請求將於 <strong>15 天</strong>內答覆，必要時可延長一次最多 <strong>15 天</strong>並書面說明理由。受理更正、停止利用或刪除請求將於 <strong>30 天</strong>內答覆，必要時可延長一次最多 <strong>30 天</strong>並書面說明理由。App 內自助匯出完全免費，僅於專案書面或大量複製時才會依法酌收必要成本費用。</p>
+<ul>
+<li id="self-service"><strong>優先於 App 內自助行使</strong>：你隨時可在「個人頁」修改顯示名稱、自我介紹與大頭貼。也可在「設定 → 帳號與安全 → 匯出個人資料」製作並下載 JSON 匯出檔（欄位明細見<a href="/guide#export">使用說明</a>），或在「設定 → 帳號與安全」管理通行密鑰、重產備用碼、登出其他裝置或經二次驗證後立即刪除帳號。</li>
+<li id="identity-check"><strong>補充查詢與核對本人方式</strong>：
+  <ul>
+  <li id="identity-active"><strong>透過 App 站內通知核對本人</strong>：若要查詢尚未納入自助匯出的紀錄，例如按愛心、檢舉、處置或申訴紀錄，請寄信至 <a href="mailto:contact@taishe.tw">contact@taishe.tw</a> 告知你的 <code>@帳號</code>。台社會將一組一次性驗證碼發送到該帳號的 App 站內通知，請你回信提供這組驗證碼以確認本人身分，禁言期間同樣適用。無法確認本人時，為保護原帳號隱私，台社不得揭露或變更任何資料。</li>
+  <li id="identity-suspended"><strong>永久停權者匯出資料</strong>：永久停權者可憑原通行密鑰或備用碼登入專屬停權狀態頁自助匯出個人資料。</li>
+  </ul>
+</li>
+<li id="rights-exceptions"><strong>法定例外與拒絕理由告知</strong>：依《個人資料保護法》第 10 條但書與第 11 條第 3 項但書，若請求涉及妨害第三人重大利益（例如他人檢舉身分或內容）、正在進行中的法定或契約存證副本、或為維持永久停權效力與刪帳冷卻期所必須保留的最小欄位，台社得依法拒絕查詢或提前刪除，並以書面說明具體理由。</li>
+<li id="non-user-data"><strong>非台社使用者的個資與移除管道</strong>：台社不主動向外部蒐集非使用者的個人資料。若你並非台社使用者，發現站上貼文、留言或檢舉內容未經同意出現你的個人資料或私密影像，請檢附具體網址與說明寄信至 <a href="mailto:contact@taishe.tw">contact@taishe.tw</a>，台社將優先依社群規範與《個人資料保護法》審核移除並視情節存證。</li>
+<li id="special-records"><strong>檢舉人、愛心紀錄與著作權回復通知說明</strong>：
+  <ul>
+  <li id="special-reporter">檢舉人身分對一般使用者與被檢舉人保密，不公開顯示。機關依法調取時，資料庫內的檢舉紀錄仍可能屬調取範圍。</li>
+  <li id="special-likes">按愛心名單對其他使用者（包含貼文作者）永不公開。資料庫為防止重複按愛心仍留存紀錄，依法調取時可能屬調取範圍。</li>
+  <li id="special-copyright">依《著作權法》提出侵權通知或回復通知時，依法須提供真實姓名、地址與聯絡方式並同意轉送相對人，相關資料僅供該著作權爭議處理與法定留存使用。</li>
+  </ul>
+</li>
+</ul>
+<p class="note"><strong>請勿寄送證件影本</strong>：因台社不儲存信箱、門號或真實姓名，請勿透過電子郵件寄送護照、身分證或任何證件的照片或影本。</p>
+</section>
+
+<section class="qa" id="minors">
+<h2><a href="#minors">7. 未成年人保護</a></h2>
+<p>未滿 <strong>13 歲</strong>者不得註冊台社帳號。滿 <strong>13 歲</strong>但未滿 <strong>18 歲</strong>的未成年人，須由法定代理人閱讀並同意<a href="/terms">服務條款</a>與本隱私政策，並在 App 感應護照前勾選確認法定代理人同意後，才能完成驗證與建立帳號，伺服器會記錄該次確認狀態。台社不會在驗證流程之外向未成年人蒐集額外個人資料。</p>
+<p>若法定代理人發現未滿 <strong>18 歲</strong>的未成年人未經同意建立帳號，建議優先與未成年人於 App 內自行刪除帳號。若無法直接操作，請寄信至 <a href="mailto:contact@taishe.tw">contact@taishe.tw</a> 告知 <code>@帳號</code> 與情況，且請勿附上證件影本。台社會先發送站內通知要求該帳號限期確認法定代理人同意或說明，並於依法核實法定代理權或接獲主管機關、法院文書時協助限制或刪除帳號。</p>
+</section>
+
+<section class="qa" id="security">
+<h2><a href="#security">8. 安全保護、外洩應變、申訴與版本紀錄</a></h2>
+<ul>
+<li id="security-measures"><strong>安全維護措施</strong>：台社依《個人資料保護法》第 27 條及相關安全維護規範，採取金鑰與備份分離、全程加密傳輸、系統權限隔離、圖片中繼資料剝除、資料庫刪除清零（<code>secure_delete</code>），且日誌不記你讀了哪一頁。</li>
+<li id="breach-response"><strong>個資外洩應變與通知</strong>：
+  <ul>
+  <li id="breach-action"><strong>立即止血與處置</strong>：知悉個人資料遭竊取、竄改、毀損、滅失或洩漏時，台社將立即止血與調查，必要時撤銷所有裝置的登入狀態，並更換推播憑證與伺服器存取金鑰。若換掉加密金鑰，現有的加密代碼會全部失效，台社將依事故實際影響如實告知，並於金鑰與資料庫同時外洩時比照證件號碼外洩等級因應。</li>
+  <li id="breach-notify"><strong>72 小時通報與 30 天公開公告</strong>：台社以知悉後 <strong>72 小時</strong>內為目標，透過站內置頂通知並於台社網站公開公告至少 <strong>30 天</strong>，說明事故範圍、可能影響與自保建議，同時依法通報主管機關。</li>
+  <li id="breach-record"><strong>事故紀錄保存</strong>：相關調查與應變紀錄依法至少保存 <strong>5 年</strong>。</li>
+  </ul>
+</li>
+<li id="privacy-contact"><strong>聯絡窗口與主管機關申訴</strong>：隱私諮詢、非台社使用者個資移除或相關申訴，請寄信至 <a href="mailto:contact@taishe.tw">contact@taishe.tw</a>，亦見<a href="/contact">聯絡我們</a>。若認為台社處理個人資料違反法令，除了向台社反映，也可以向中華民國個人資料保護主管機關申訴，目前為數位發展部或各目的事業主管機關。</li>
+<li id="policy-revisions"><strong>政策修訂程序</strong>：本政策的公開討論、預告天數與生效規則，統一適用<a href="/terms#revisions">服務條款第 11 條</a>。</li>
+</ul>
+
+<h3 id="versions">版本紀錄</h3>
+<p>台社保留每次正式修訂的完整舊版全文，並於此逐版列出變更摘要，方便所有人查閱前後差異。</p>
+<ul>
+<li id="ver-1-0"><strong>v1.0（2027 年 1 月 1 日生效）</strong>：正式上線初版。</li>
+</ul>
+</section>
+</main>
+{{end}}

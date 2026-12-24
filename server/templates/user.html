@@ -1,0 +1,20 @@
+{{define "main"}}
+<section class="profile-head">
+<div class="profile-top">
+<span class="avatar avatar-lg">{{if .User.Avatar}}<img src="/api/media/{{.User.Avatar}}" alt="">{{else}}<svg aria-hidden="true"><use href="#person"/></svg>{{end}}</span>
+<div class="profile-id">
+{{if .User.DisplayName}}<h1>{{.User.DisplayName}}</h1><p class="profile-handle">@{{.User.Handle}}</p>{{else}}<h1>@{{.User.Handle}}</h1>{{end}}
+</div>
+</div>
+{{with .User.Bio}}<p class="profile-bio">{{.}}</p>{{end}}
+<p class="profile-meta"><span class="verified-badge"><picture class="verified-icon"><source srcset="/b/icon/verified-dark.webp" media="(prefers-color-scheme: dark)"><img src="/b/icon/verified.webp" alt=""></picture>已驗證台灣人身分</span>{{with .User.Joined}}<span>・</span><span>{{.}}</span>{{end}}</p>
+</section>
+<nav class="bar" aria-label="個人頁分頁">
+<div class="tabs">
+<a href="{{.BasePath}}"{{if eq .UserTab "posts"}} aria-current="true"{{end}}>貼文</a>
+<a href="{{.BasePath}}?tab=replies"{{if eq .UserTab "replies"}} aria-current="true"{{end}}>留言</a>
+</div>
+</nav>
+{{range .Posts}}{{template "row" (row $ .)}}{{else}}<p class="empty"><svg aria-hidden="true"><use href="#bubble"/></svg>{{.Empty}}</p>{{end}}
+{{if .Next}}<a class="more" href="{{.BasePath}}?tab={{.UserTab}}&amp;after={{.Next}}">下一頁</a>{{else if .Posts}}<p class="end"><svg aria-hidden="true"><use href="#check"/></svg>沒有更多內容</p>{{end}}
+{{end}}

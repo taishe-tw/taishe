@@ -1,0 +1,398 @@
+{{define "layout"}}<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{with .Title}}{{.}}｜{{end}}台社</title>
+<meta name="description" content="{{.MetaDesc}}">
+{{with .Canonical}}<link rel="canonical" href="{{.}}">
+{{end}}<meta property="og:site_name" content="台社">
+<meta property="og:locale" content="zh_TW">
+<meta property="og:type" content="{{.OGType}}">
+<meta property="og:title" content="{{.OGTitle}}">
+<meta property="og:description" content="{{.MetaDesc}}">
+{{with .Canonical}}<meta property="og:url" content="{{.}}">
+{{end}}{{with .OGImage}}<meta property="og:image" content="{{.}}">
+{{end}}<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121214" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<style>
+:root {
+	color-scheme: light dark;
+	--page: light-dark(#ffffff, #121214);
+	--surface: light-dark(#f2f2f7, #1c1c1e);
+	--surface-raised: light-dark(#ffffff, #242426);
+	--ink: light-dark(#000000, #eaeaee);
+	--body: light-dark(#2c2c30, #d8d8de);
+	--soft: light-dark(#636366, #98989f);
+	--line: light-dark(#e5e5ea, #2c2c2e);
+	--line-strong: light-dark(#d1d1d6, #3a3a3c);
+	--fill: var(--surface);
+	--brand: light-dark(#23272e, #eae8e3);
+	--on-brand: light-dark(#ffffff, #121214);
+	--link: light-dark(#1a4e73, #9fd0f2);
+	--coral: #e86a64;
+	--coral-ink: light-dark(#b83b35, #f2847e);
+	--sky-blue: light-dark(#519aca, #5ca6d6);
+	--verified-ink: light-dark(#2b4a2a, #c8dfc7);
+	--menu-shadow: light-dark(0 12px 32px rgb(0 0 0 / .12), 0 14px 36px rgb(0 0 0 / .48));
+	font: 1.03125rem/1.72 -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+	letter-spacing: .015em;
+	background: var(--page);
+	color: var(--body);
+	-webkit-font-smoothing: antialiased;
+	scrollbar-gutter: stable;
+}
+/* 換頁時頂列和社群列不動、只有內容淡入淡出 */
+@view-transition { navigation: auto; }
+::view-transition-group(root) { animation-duration: .2s; }
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; min-height: 100svh; display: flex; flex-direction: column; }
+a { color: inherit; text-decoration: none; }
+a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 4px; }
+.topbar { view-transition-name: topbar; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--page) 90%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+@media (min-width: 56.01rem) and (min-height: 30rem) { .topbar { position: sticky; top: 0; z-index: 10; } }
+.topbar-inner { max-width: 74rem; margin: 0 auto; padding: .4rem 1.5rem; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1.25rem; }
+.top-left { display: flex; flex: 1; align-items: center; gap: 1.25rem; }
+.brand { display: inline-flex; align-items: center; flex: none; color: var(--coral); padding: .2rem 0; transition: opacity .15s ease; }
+.brand:hover { opacity: .84; }
+.brand-mark { display: block; height: 1.45rem; width: auto; }
+.top-nav { display: flex; flex: 1; align-items: center; gap: .25rem .95rem; font-size: .875rem; line-height: 1.4; letter-spacing: .01em; }
+.top-nav a.top-link { display: inline-flex; align-items: center; min-height: 2.75rem; color: var(--soft); padding: 0 .1rem; white-space: nowrap; transition: color .15s ease; }
+.top-nav a.top-link:hover { color: var(--ink); }
+.top-nav .wide-only { margin-left: auto; }
+.nav-more-btn { anchor-name: --nav-more; display: inline-flex; align-items: center; gap: .2rem; min-height: 2.75rem; margin: 0; padding: 0 .1rem; border: 0; background: transparent; color: var(--soft); font: inherit; line-height: 1.4; white-space: nowrap; cursor: pointer; transition: color .15s ease; }
+.nav-more-btn:hover { color: var(--ink); }
+.nav-more-btn .caret { width: 1rem; height: 1rem; flex: none; transition: rotate .18s ease; }
+button:has(+ .nav-menu:popover-open) .caret { rotate: 180deg; }
+.nav-menu { margin: 0; padding: .4rem; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface-raised); color: var(--body); box-shadow: var(--menu-shadow); min-width: 11rem; max-width: calc(100vw - 1.5rem); inset: auto; top: 3.5rem; left: 1.25rem; opacity: 0; translate: 0 -.4rem; transition: opacity .16s ease, translate .16s ease, display .16s allow-discrete, overlay .16s allow-discrete; }
+.nav-menu:popover-open {
+	opacity: 1; translate: 0;
+	@starting-style { opacity: 0; translate: 0 -.4rem; }
+}
+@supports (position-anchor: --nav-more) and (top: anchor(bottom)) {
+	.nav-menu { position-anchor: --nav-more; top: calc(anchor(bottom) + .45rem); left: anchor(left); right: auto; position-try-fallbacks: flip-inline; }
+}
+.nav-menu a { display: block; padding: .48rem .75rem; border-radius: 8px; font-size: .90625rem; line-height: 1.45; color: var(--body); white-space: nowrap; transition: background-color .15s ease, color .15s ease; }
+.nav-menu a:is(:hover, [aria-current]) { background: var(--fill); color: var(--ink); }
+.nav-menu a[aria-current] { font-weight: 600; }
+.nav-menu hr { margin: .35rem .45rem; border: 0; border-top: 1px solid var(--line); }
+.app-cta { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; min-height: 2.5rem; padding: 0 1.05rem; border: 1px solid var(--brand); border-radius: 999px; background: var(--brand); color: var(--on-brand); font-size: .875rem; font-weight: 600; line-height: 1.3; white-space: nowrap; transition: opacity .15s ease; }
+.app-cta:hover { opacity: .84; }
+.app-cta svg { width: .95rem; height: 1.15rem; flex: none; transform: translateY(-.08em); }
+@media (width > 38rem) {
+	.nav-menu .narrow-only { display: none; }
+}
+@media (max-width: 38rem) {
+	.topbar-inner { padding: .3rem 1rem; gap: .5rem; }
+	.top-left { gap: .6rem; }
+	.brand-mark { height: 1.28rem; }
+	.top-nav { gap: .6rem; font-size: .84375rem; }
+	.top-nav a.wide-only { display: none; }
+	.nav-menu a { padding-block: .68rem; }
+}
+.shell { flex: 1; width: 100%; max-width: 44rem; margin: 0 auto; }
+.boards { view-transition-name: boards; background: var(--page); }
+@media (max-width: 56rem) and (min-height: 30rem) { .boards { position: sticky; top: 0; z-index: 5; } }
+.boards h2 { display: none; }
+.boards ul { display: flex; gap: .4rem; margin: 0; padding: .72rem 1rem; list-style: none; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line); }
+.boards :is(a, button) { display: inline-flex; align-items: center; gap: .42rem; min-height: 2.5rem; margin: 0; padding: 0 .85rem; border: 1px solid var(--line); border-radius: 999px; background: var(--page); color: var(--body); font: inherit; font-size: .90625rem; letter-spacing: inherit; white-space: nowrap; cursor: pointer; transition: background-color .15s ease, color .15s ease, border-color .15s ease; }
+.boards :is(a, button):hover { background: var(--fill); color: var(--ink); }
+.boards button { border-style: dashed; border-color: var(--line-strong); color: var(--soft); }
+.boards a[aria-current] { background: var(--fill); border-color: var(--line-strong); color: var(--ink); font-weight: 600; }
+.board-icon { display: inline-flex; align-items: center; justify-content: center; width: 1.25rem; height: 1.25rem; flex: none; }
+.board-icon img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.flame-icon { color: var(--ink); }
+.board-fallback { color: var(--sky-blue); }
+main { width: 100%; }
+/* 預設藏著，第一次來時由 head 的腳本打開；沒有腳本就不出現，也不會有關不掉的提示 */
+.web-notice { display: none; align-items: center; gap: .5rem; padding: .2rem .5rem .2rem 1.25rem; border-bottom: 1px solid var(--line); background: var(--fill); color: var(--body); font-size: .875rem; line-height: 1.55; }
+html.notice .web-notice { display: flex; }
+.web-notice p { flex: 1; margin: 0; padding-block: .4rem; }
+.notice-close { display: grid; place-items: center; flex: none; width: 2.75rem; height: 2.75rem; margin: 0; padding: 0; border: 0; border-radius: 999px; background: none; color: var(--soft); cursor: pointer; transition: background-color .15s ease, color .15s ease; }
+.notice-close:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); color: var(--ink); }
+.notice-close svg { width: 1.125rem; height: 1.125rem; pointer-events: none; }
+.head { padding: 1.25rem 1.25rem 1rem; }
+.head:has(+ .up, + article) { padding-block: .4rem; border-bottom: 1px solid var(--line); }
+.head h1 { margin: 0; font-size: 1.375rem; font-weight: 700; color: var(--ink); letter-spacing: .01em; }
+.head-title { display: flex; align-items: center; gap: .55rem; }
+.head-title .board-icon { width: 1.55rem; height: 1.55rem; }
+.head .desc { margin: .45rem 0 0; color: var(--soft); font-size: .9375rem; line-height: 1.75; }
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1rem; font-size: .9375rem; color: var(--soft); }
+.crumbs a { display: inline-flex; align-items: center; gap: .35rem; min-height: 2.75rem; margin-inline: -.6rem; padding: 0 .9rem 0 .6rem; border-radius: 999px; transition: background-color .15s ease, color .15s ease; }
+.crumbs a:hover { background: var(--fill); color: var(--ink); }
+.crumbs .back { width: 1.25rem; height: 1.25rem; rotate: 180deg; }
+.crumbs .board-icon { width: 1.25rem; height: 1.25rem; }
+.crumbs h1 { margin: 0; font-size: 1.03125rem; font-weight: 700; color: var(--ink); }
+/* 排序是分頁，時間範圍是次要篩選、收在右邊的選單，手機上才排得進一行 */
+.bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: .5rem; padding: 0 1.25rem; border-bottom: 1px solid var(--line); }
+.tabs { display: flex; gap: clamp(.65rem, 3.5vw, 1.5rem); }
+.tabs a { display: inline-flex; align-items: center; min-height: 3rem; color: var(--soft); font-size: .96875rem; white-space: nowrap; transition: color .15s ease, box-shadow .15s ease; }
+.tabs a:hover { color: var(--ink); box-shadow: inset 0 -2px 0 var(--line-strong); }
+.tabs a[aria-current] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px 0 var(--coral); }
+.range-btn { anchor-name: --range; font-size: .84375rem; }
+/* 不支援錨點定位的瀏覽器會開在畫面正中央 */
+.range-menu { inset: 0; width: max-content; height: max-content; min-width: 9rem; margin: auto; }
+@supports (position-anchor: --range) and (top: anchor(bottom)) {
+	.range-menu { position-anchor: --range; inset: auto; top: anchor(bottom); right: anchor(right); margin: 0; }
+}
+@media (max-width: 24rem) {
+	.bar { padding-inline: 1rem; }
+	.tabs a { font-size: .84375rem; }
+}
+article { display: grid; grid-template-columns: 2.25rem 1fr; gap: .8rem; padding: 1.1rem 1.25rem; border-bottom: 1px solid var(--line); }
+article > div { min-width: 0; }
+/* 整列都能點進貼文：留言鍵的連結鋪滿整列，其他去處浮在它上面 */
+.row { position: relative; transition: background-color .15s ease; }
+.row .counts a::after { content: ""; position: absolute; inset: 0; }
+.row :is(.avatar, .by a, a.root-ctx, .photos, .counts button, .counts span) { position: relative; z-index: 1; }
+.row .photos { pointer-events: none; }
+.row .photos a { pointer-events: auto; }
+@media (hover: hover) { .row:has(.counts a:hover) { background: color-mix(in srgb, var(--fill) 50%, transparent); } }
+/* 主貼文滿寬，和下面縮排的留言分出主次（同 App 貼文頁） */
+.post { display: block; padding-block: 1.35rem .9rem; }
+.post header { display: flex; align-items: center; gap: .8rem; }
+.post .by { margin: 0; }
+.avatar { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; border-radius: 50%; background: var(--fill); color: var(--soft); overflow: hidden; }
+.avatar-lg { width: 4rem; height: 4rem; flex: none; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.avatar svg { width: 1.25rem; height: 1.25rem; fill: currentColor; }
+.avatar-lg svg { width: 2.1rem; height: 2.1rem; }
+.profile-head { padding: 1.35rem 1.25rem 1.15rem; border-bottom: 1px solid var(--line); }
+.profile-top { display: flex; align-items: center; gap: .9rem; }
+.profile-id { min-width: 0; }
+.profile-id h1 { margin: 0; font-size: 1.25rem; font-weight: 700; color: var(--ink); line-height: 1.3; overflow-wrap: anywhere; }
+.profile-handle { margin: .15rem 0 0; color: var(--soft); font-size: .9375rem; }
+.profile-bio { margin: .85rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; color: var(--body); }
+.profile-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .4rem; margin: .75rem 0 0; font-size: .84375rem; color: var(--soft); }
+.verified-badge { display: inline-flex; align-items: center; gap: .32rem; color: var(--verified-ink); font-weight: 500; }
+.verified-icon { display: inline-flex; width: 1.125rem; height: 1.125rem; flex: none; }
+.verified-icon img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.root-ctx { display: block; margin: .1rem 0 .25rem; font-size: .8125rem; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.root-ctx:hover { color: var(--ink); text-decoration: underline; text-underline-offset: .22em; }
+.by { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; margin: 0 0 .3rem; font-size: .90625rem; }
+.by a.author-link { display: inline-flex; align-items: baseline; gap: .3rem; }
+.by a.author-link:hover b { text-decoration: underline; text-underline-offset: .22em; }
+.by b { font-weight: 600; color: var(--ink); }
+.by .handle { color: var(--soft); font-size: .84375rem; }
+.by .pill { padding: .0625rem .45rem; border-radius: 999px; background: var(--fill); color: var(--soft); font-size: .75rem; font-weight: 600; }
+.by .by-sep { flex: none; width: .4375rem; height: .75rem; color: var(--soft); }
+.by .board-link { display: inline-flex; align-items: center; gap: .25rem; color: var(--soft); font-size: .84375rem; }
+.by .board-link:hover { color: var(--ink); }
+.by .board-link .board-icon { width: 1rem; height: 1rem; }
+.by .when { display: inline-flex; align-items: center; gap: .375rem; min-height: 1.5rem; }
+.by .when:hover time { color: var(--ink); text-decoration: underline; text-underline-offset: .22em; }
+.reply-more { display: inline-flex; align-items: center; min-height: 2.75rem; color: var(--link); font-size: .875rem; font-weight: 500; }
+.reply-more:hover { text-decoration: underline; text-underline-offset: .22em; }
+.gone { color: var(--soft); font-weight: 400; }
+.removed-link { color: var(--coral-ink); text-decoration: underline; text-underline-offset: .22em; margin-left: .25rem; font-size: .875rem; }
+time { flex: none; color: var(--soft); font-size: .8125rem; }
+.title, .post-title { display: block; margin: .15rem 0 .4rem; font-size: 1.0625rem; font-weight: 700; line-height: 1.48; color: var(--ink); overflow-wrap: anywhere; }
+.post-title { font-size: 1.5rem; line-height: 1.42; margin: 1rem 0 .6rem; text-wrap: pretty; }
+.post header + .text { margin-top: .9rem; }
+.post .text { font-size: 1.09375rem; line-height: 1.85; }
+.text { display: block; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.78; }
+a.text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; line-clamp: 5; overflow: hidden; color: var(--soft); }
+.link { color: var(--link); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 38%, transparent); text-underline-offset: .22em; overflow-wrap: anywhere; }
+.link:hover { text-decoration-color: currentColor; }
+.photos { display: flex; gap: .5rem; margin: .65rem -1.25rem 0 0; padding-right: 1.25rem; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; }
+.photos .photo-link { scroll-snap-align: start; flex: none; display: block; max-width: 100%; }
+.photos img { display: block; width: auto; height: auto; max-height: 14rem; max-width: 100%; border-radius: .625rem; object-fit: cover; background: var(--fill); }
+.post-photos { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .5rem; margin: .75rem 0 0; }
+.post-photos.single { display: block; }
+.post-photos .photo-link { display: block; }
+.post-photos img { display: block; width: 100%; height: auto; max-height: 22rem; border-radius: .625rem; object-fit: cover; background: var(--fill); }
+.post-photos.single img { width: auto; height: auto; max-width: 100%; max-height: 36rem; object-fit: contain; }
+.counts { display: flex; align-items: center; gap: .35rem; margin: .3rem 0 -.35rem -.65rem; color: var(--soft); font-variant-numeric: tabular-nums; }
+.counts :is(button, span) { display: inline-flex; align-items: center; gap: .4rem; min-width: 2.75rem; min-height: 2.75rem; margin: 0; padding: 0 .65rem; border: 0; border-radius: 999px; background: none; color: inherit; font: inherit; font-size: .9375rem; line-height: 1; cursor: pointer; transition: background-color .15s ease, color .15s ease, scale .15s ease; }
+.counts :is(button, span):hover { background: color-mix(in srgb, var(--ink) 8%, transparent); color: var(--ink); }
+.counts .like:hover { background: color-mix(in srgb, var(--coral) 14%, transparent); color: var(--coral-ink); }
+.counts :is(button, span):active { scale: .94; }
+.counts svg { width: 1.375rem; height: 1.375rem; flex: none; }
+.end svg { width: 1.375rem; height: 1.375rem; }
+/* 網頁版只能看：愛心、留言、提議開新社群都開這一張，指去 App */
+.get-app { inset: 0; width: min(23rem, calc(100vw - 2rem)); height: max-content; margin: auto; padding: 1.75rem 1.5rem 1rem; border: 1px solid var(--line); border-radius: 24px; background: var(--surface-raised); color: var(--body); box-shadow: var(--menu-shadow); text-align: center; opacity: 0; translate: 0 .75rem; transition: opacity .2s ease, translate .2s ease, display .2s allow-discrete, overlay .2s allow-discrete; }
+.get-app::backdrop { background: rgb(0 0 0 / .4); }
+.get-app:popover-open {
+	opacity: 1; translate: 0;
+	@starting-style { opacity: 0; translate: 0 .75rem; }
+}
+.get-app .wordmark { height: 2.1rem; color: var(--coral); }
+.get-app h2 { margin: 1rem 0 .4rem; color: var(--ink); font-size: 1.1875rem; font-weight: 700; line-height: 1.45; }
+.get-app p { margin: 0 0 1.35rem; color: var(--soft); font-size: .9375rem; line-height: 1.65; text-wrap: balance; }
+.get-app .app-cta { display: flex; min-height: 3rem; font-size: 1rem; }
+.get-app button { width: 100%; min-height: 2.75rem; margin-top: .35rem; border: 0; border-radius: 999px; background: none; color: var(--soft); font: inherit; font-size: .9375rem; cursor: pointer; transition: color .15s ease; }
+.get-app button:hover { color: var(--ink); }
+@media (max-width: 38rem) {
+	.get-app { width: auto; margin: auto .5rem calc(.5rem + env(safe-area-inset-bottom)); }
+}
+.up article, .answer-parent { position: relative; border-bottom: 0; }
+.up article::before, .answer-parent::before { content: ""; position: absolute; left: calc(1.25rem + 1.125rem - 1px); top: calc(1.1rem + 2.25rem + 4px); bottom: calc(4px - 1.1rem); width: 2px; border-radius: 1px; background: var(--line); }
+.locked { padding: .8rem 1.25rem; border-bottom: 1px solid var(--line); color: var(--soft); font-size: .9375rem; background: var(--fill); margin: 0; }
+.dispute { margin: .65rem 0 0; padding: .7rem .95rem; border: 1px solid var(--line-strong); border-radius: .625rem; background: var(--fill); color: var(--body); font-size: .875rem; line-height: 1.65; }
+details.edits { margin-top: .65rem; font-size: .875rem; color: var(--soft); }
+details.edits summary { cursor: pointer; }
+details.edits ul { margin: .5rem 0 0; padding-left: 1.25rem; }
+details.edits li { margin-bottom: .5rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.end, .empty { display: grid; justify-items: center; gap: .75rem; margin: 0; padding: 2rem 1.25rem; color: var(--soft); font-size: .90625rem; text-align: center; }
+.empty { padding-top: 4rem; font-size: .96875rem; }
+.empty svg { width: 2.25rem; height: 2.25rem; opacity: .75; }
+.empty h1 { margin: 0; color: var(--ink); font-size: 1.25rem; font-weight: 700; line-height: 1.45; }
+.empty p { margin: 0; }
+.empty + .more { margin-top: 0; }
+.more { display: flex; align-items: center; width: max-content; min-height: 2.75rem; margin: 1.5rem auto; padding: 0 1.4rem; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface-raised); color: var(--ink); font-size: .90625rem; font-weight: 500; transition: background-color .15s ease, border-color .15s ease; }
+.more:hover { background: var(--fill); border-color: var(--soft); }
+/* 窄螢幕上方的社群列已標出所在社群，標題留給螢幕閱讀器，不重複佔一行 */
+@media (max-width: 56rem) {
+	.head-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+	.head:has(> .head-title:only-child) { padding: 0; }
+	.head:has(> .head-title) { padding-bottom: 0; }
+	.head-title + .desc { margin: 0; }
+}
+@media (min-width: 56.01rem) {
+	.shell { max-width: 60rem; padding-inline: 1.5rem; display: grid; grid-template-columns: 11.5rem minmax(0, 42rem); justify-content: center; align-items: start; column-gap: 1.5rem; }
+	.boards { grid-column: 1; position: sticky; top: 4.5rem; padding-top: 1.25rem; }
+	.boards h2 { display: block; margin: 0 0 .55rem; padding: 0 .85rem; color: var(--soft); font-size: .78125rem; font-weight: 600; letter-spacing: .1em; }
+	.boards ul { flex-direction: column; gap: .2rem; padding: 0; border-bottom: 0; }
+	.boards :is(a, button) { display: flex; width: 100%; gap: .6rem; min-height: 2.75rem; border: 0; border-radius: 10px; background: none; }
+	.boards :is(a, button):hover { background: color-mix(in srgb, var(--fill) 70%, transparent); }
+	.boards a[aria-current] { background: var(--fill); color: var(--ink); font-weight: 600; }
+	main { grid-column: 2; min-height: calc(100svh - 4rem); border-inline: 1px solid var(--line); }
+}
+@media (min-width: 76rem) {
+	.shell { max-width: 74rem; grid-template-columns: 12.5rem minmax(0, 42rem) 12.5rem; column-gap: 2rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+	*, *::before, *::after { transition: none !important; }
+	@view-transition { navigation: none; }
+}
+</style>
+{{with .NoticeScript}}<script>{{.}}</script>{{end}}
+</head>
+<body>
+<svg style="display: none" aria-hidden="true">
+<symbol id="chevron" viewBox="0 0 24 24"><path d="M9.2 5.5 15.8 12l-6.6 6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="chevron-down" viewBox="0 0 24 24"><path d="m6.5 9.5 5.5 5.5 5.5-5.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="flame" viewBox="0 0 24 24"><path d="M12.2 3.2C14.7 6.3 18.4 9.7 18.4 14.1C18.4 17.8 15.6 20.6 12 20.6C8.4 20.6 5.6 17.8 5.6 14.1C5.6 11.4 7 9.1 8.5 7.5C8.5 9.3 9.5 10.4 10.6 10.2C11.2 8 11.6 5.5 12.2 3.2Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="flame-fill" viewBox="0 0 24 24"><path d="M12.2 3.2C14.7 6.3 18.4 9.7 18.4 14.1C18.4 17.8 15.6 20.6 12 20.6C8.4 20.6 5.6 17.8 5.6 14.1C5.6 11.4 7 9.1 8.5 7.5C8.5 9.3 9.5 10.4 10.6 10.2C11.2 8 11.6 5.5 12.2 3.2Z" fill="currentColor"/></symbol>
+<symbol id="compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="m15.5 8.5-1.9 5.1-5.1 1.9 1.9-5.1Z" fill="currentColor"/></symbol>
+<symbol id="apple" viewBox="5.2 3.9 13.4 16.5"><path fill="currentColor" d="M16.37 12.62c-.02-2.06 1.68-3.05 1.76-3.1-.96-1.4-2.46-1.59-2.99-1.61-1.27-.13-2.48.75-3.13.75-.64 0-1.64-.73-2.7-.71-1.39.02-2.67.81-3.39 2.06-1.45 2.51-.37 6.23 1.04 8.27.69 1 1.51 2.12 2.59 2.08 1.04-.04 1.43-.67 2.69-.67 1.25 0 1.61.67 2.71.65 1.12-.02 1.83-1.02 2.51-2.02.79-1.16 1.12-2.28 1.14-2.34-.02-.01-2.2-0.84-2.23-3.36ZM14.32 6.53c.57-.69.96-1.65.85-2.61-.83.03-1.83.55-2.42 1.24-.53.61-.99 1.59-.87 2.53.92.07 1.87-.47 2.44-1.16Z"/></symbol>
+<symbol id="person" viewBox="0 0 24 24"><circle cx="12" cy="7.5" r="3.65"/><path d="M4.7 19.5C4.7 16.1 7.8 14.2 12 14.2s7.3 1.9 7.3 5.3c0 .5-.4.9-.9.9H5.6c-.5 0-.9-.4-.9-.9Z"/></symbol>
+<symbol id="heart" viewBox="0 0 24 24"><path d="M12 19.5S4.2 14.6 4.2 9.2c0-2.7 2.1-4.6 4.5-4.6 1.5 0 2.7.8 3.3 1.9.6-1.1 1.8-1.9 3.3-1.9 2.4 0 4.5 1.9 4.5 4.6 0 5.4-7.8 10.3-7.8 10.3Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="bubble" viewBox="0 0 24 24"><path d="M20.2 11.5c0 4.1-3.7 7.3-8.2 7.3-1.4 0-2.7-.3-3.8-.8l-3.8 1.3 1-3.3c-1-1.2-1.6-2.8-1.6-4.5 0-4.1 3.7-7.3 8.2-7.3s8.2 3.2 8.2 7.3Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="plus-bubble" viewBox="0 0 24 24"><path d="M20.2 11.5c0 4.1-3.7 7.3-8.2 7.3-1.4 0-2.7-.3-3.8-.8l-3.8 1.3 1-3.3c-1-1.2-1.6-2.8-1.6-4.5 0-4.1 3.7-7.3 8.2-7.3s8.2 3.2 8.2 7.3ZM12 8.6v5.8M9.1 11.5h5.8" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="m8.6 12.2 2.3 2.3 4.7-4.9" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
+<header class="topbar">
+<div class="topbar-inner">
+<div class="top-left">
+<a class="brand" href="/" aria-label="台社首頁"><svg class="brand-mark" viewBox="0 0 985.4 406.0" aria-hidden="true"><path id="wordmark" fill="currentColor" d="M41.9 191.0C139.4 191.5 265.6 186.7 344.8 159.3C351.5 168.4 358.2 176.1 364.0 182.4C373.6 191.5 389.0 197.2 401.0 191.0C413.0 184.8 420.6 172.3 422.1 149.7C423.5 129.6 414.4 108.0 395.7 92.6C371.2 72.9 330.4 54.2 288.2 50.8L282.9 57.1C291.0 73.4 301.1 92.1 311.7 109.9C261.3 111.3 208.5 112.8 156.2 113.7C186.4 95.0 211.4 74.4 221.0 59.5C231.5 43.2 230.1 25.9 214.7 15.8C198.9 4.8 182.1 1.4 161.4 0.9C141.8 0.4 133.1 11.0 141.8 21.1L63.5 115.2C49.1 115.2 35.2 115.6 21.3 115.6C5.0 115.6 0.6 120.0 0.2 132.4C-1.3 162.7 6.9 190.0 41.9 191.0ZM17.0 374.8C17.0 398.8 23.7 403.2 52.5 403.2C90.9 403.2 100.0 397.9 102.4 382.5L318.9 382.5C320.3 398.4 326.6 403.2 353.9 403.2C398.1 403.2 405.3 396.0 404.8 364.8L403.8 270.2C414.4 262.0 418.2 243.3 413.9 231.3C409.1 217.9 380.3 198.7 356.8 198.7C347.2 198.7 338.1 204.4 330.9 212.6L97.1 212.6C90.9 205.9 76.5 202.0 45.8 202.0C24.6 202.0 17.9 212.6 17.9 230.8ZM102.9 319.2L102.9 276.0L319.4 276.0L318.9 319.2ZM792.4 43.2L792.4 126.7L728.6 126.7C711.8 126.7 706.0 132.4 707.0 147.8C709.9 189.6 716.6 192.0 735.3 192.0L792.4 192.0L792.4 329.2L709.9 329.2C692.6 329.2 686.8 335.0 687.8 350.8C691.1 394.0 697.9 396.4 717.1 396.4L946.5 396.4C964.7 396.4 985.4 369.6 985.4 353.7C985.4 338.8 952.7 311.5 937.9 311.5C926.8 311.5 913.4 322.0 908.1 329.2L873.1 329.2L873.1 192.0L941.2 192.0C959.0 192.0 978.7 166.0 978.7 150.7C978.7 136.3 947.5 109.9 933.1 109.9C922.5 109.9 909.5 120.0 904.3 126.7L873.1 126.7L873.1 51.8C873.1 40.8 878.3 31.6 875.0 24.0C871.6 14.8 859.1 9.1 845.2 8.1C831.3 7.2 810.2 9.6 794.3 16.8C779.9 23.5 778.5 39.8 792.4 43.2ZM533.7 287.0L539.0 291.3C557.2 289.9 575.5 282.7 592.7 271.6L592.3 383.0C592.3 401.2 599.5 406.0 622.5 406.0C663.8 406.0 672.4 402.7 672.4 372.9L672.4 248.1C678.7 257.2 685.4 265.4 690.2 271.2C696.9 279.3 704.6 280.8 713.2 275.5C723.3 268.8 727.6 258.2 728.1 245.2C728.6 233.2 724.3 222.2 714.2 214.0C704.1 206.4 687.8 198.7 671.0 193.4C686.8 171.3 698.8 148.8 705.5 129.6C717.5 125.2 724.3 112.3 722.8 99.8C721.4 86.4 696.4 60.4 679.1 59.5C672.4 59.0 665.2 62.8 658.5 69.1L652.7 69.1C663.3 58.0 667.6 46.0 668.1 34.0C668.6 22.5 662.3 12.0 649.9 6.7C633.1 -0.0 601.9 -1.5 585.5 1.4L581.2 7.6C585.5 29.7 601.4 54.7 615.8 69.1L562.0 69.1C547.1 69.1 541.9 74.8 542.8 88.3C545.7 126.2 551.0 129.6 569.2 129.6L625.4 129.6C598.5 176.1 553.9 251.0 533.7 287.0Z"/></svg></a>
+<nav class="top-nav" aria-label="台社導覽">
+<a class="top-link" href="/about">關於台社</a>
+<button type="button" class="nav-more-btn" popovertarget="nav-menu">更多<svg class="caret" aria-hidden="true"><use href="#chevron-down"/></svg></button>
+<div id="nav-menu" class="nav-menu" popover>
+<a href="/verify">驗證台灣人</a>
+<a href="/rules">社群規範</a>
+<a href="/guide">使用說明</a>
+<hr>
+<a href="/log">違規處置紀錄</a>
+<a href="/open">公開數據</a>
+<hr>
+<a href="/terms">服務條款</a>
+<a href="/privacy">隱私政策</a>
+<hr class="narrow-only">
+<a class="narrow-only" href="/contact">聯絡我們</a>
+</div>
+<a class="top-link wide-only" href="/contact">聯絡我們</a>
+</nav>
+</div>
+<a class="app-cta" href="{{.AppStoreURL}}"><svg aria-hidden="true"><use href="#apple"/></svg><span>下載 iOS App</span></a>
+</div>
+</header>
+<div class="shell">
+<nav class="boards" aria-label="社群">
+<h2>社群</h2>
+<ul>
+<li><a href="/hot"{{if eq .BasePath "/hot"}} aria-current="page"{{end}}><svg class="board-icon flame-icon" aria-hidden="true"><use href="{{if eq .BasePath "/hot"}}#flame-fill{{else}}#flame{{end}}"/></svg><span>熱門</span></a></li>
+{{range .Boards}}<li><a href="/b/{{.Slug}}"{{if eq .ID $.Here}} aria-current="page"{{else if eq .Slug $.BoardSlug}} aria-current="true"{{end}}>{{template "board-icon" .Slug}}<span>{{.Name}}</span></a></li>
+{{end}}<li><button type="button" popovertarget="get-app"><svg class="board-icon" aria-hidden="true"><use href="#plus-bubble"/></svg><span>提議開新社群</span></button></li>
+</ul>
+</nav>
+<main>
+<div class="web-notice">
+<p>目前為唯讀網頁版，發文、留言或按愛心請使用台社 iOS App。</p>
+<button type="button" class="notice-close" data-close-notice aria-label="關閉提醒"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg></button>
+</div>
+{{template "main" .}}
+</main>
+</div>
+<div id="get-app" class="get-app" popover role="dialog" aria-labelledby="get-app-title">
+<svg class="wordmark" viewBox="0 0 985.4 406.0" aria-hidden="true"><use href="#wordmark"/></svg>
+<h2 id="get-app-title">想發文、留言或按愛心？</h2>
+<p>這些都在台社 App 裡，提議開新社群也是。網頁版可以繼續看，不用註冊。</p>
+<a class="app-cta" href="{{.AppStoreURL}}"><svg aria-hidden="true"><use href="#apple"/></svg><span>下載 iOS App</span></a>
+<button type="button" popovertarget="get-app" popovertargetaction="hide">繼續瀏覽</button>
+</div>
+</body>
+</html>
+{{end}}
+
+{{define "board-icon"}}{{if hasIcon .}}{{if hasIcon (printf "%s-dark" .)}}<picture class="board-icon"><source srcset="/b/icon/{{.}}-dark.webp" media="(prefers-color-scheme: dark)"><img src="/b/icon/{{.}}.webp" alt=""></picture>{{else}}<img class="board-icon" src="/b/icon/{{.}}.webp" alt="">{{end}}{{else}}<svg class="board-icon board-fallback" aria-hidden="true"><use href="#compass"/></svg>{{end}}{{end}}
+
+{{define "avatar"}}{{if and (eq .State "active") .Author}}<a class="avatar" href="/@{{.Author}}" aria-label="@{{.Author}} 的個人頁">{{if .Avatar}}<img src="/api/media/{{.Avatar}}" alt="">{{else}}<svg aria-hidden="true"><use href="#person"/></svg>{{end}}</a>{{else}}<span class="avatar"><svg aria-hidden="true"><use href="#person"/></svg></span>{{end}}{{end}}
+
+{{define "byline"}}<p class="by">{{if eq .State "active"}}{{if .Author}}<a class="author-link" href="/@{{.Author}}">{{if .AuthorName}}<b>{{.AuthorName}}</b><span class="handle">@{{.Author}}</span>{{else}}<b>@{{.Author}}</b>{{end}}</a>{{end}}{{if .IsAuthor}}<span class="pill">作者</span>{{end}}{{else if eq .State "removed"}}<span class="gone">{{if eq .RemovedRule "發錯主題版"}}此貼文因發錯主題版已移除{{else if .RemovedRule}}此內容因違反{{.RemovedRule}}已移除{{else}}此內容因違反社群規範已移除{{end}}</span>{{if .RemovedCode}}<a class="removed-link" href="/log?case={{.RemovedCode}}#{{.RemovedCode}}">處置紀錄（{{.RemovedCode}}）</a>{{end}}{{else if eq .State "hidden"}}<span class="gone">此內容目前暫時隱藏審核中</span>{{else if eq .State "suspended"}}<span class="gone">此帳號已停權，內容已隱藏</span>{{else}}<span class="gone">已刪除</span>{{end}}{{with .Board}}<svg class="by-sep" aria-hidden="true"><use href="#chevron"/></svg><a class="board-link" href="/b/{{$.BoardSlug}}">{{template "board-icon" $.BoardSlug}}<span>{{.}}</span></a>{{end}}<a class="when" href="/p/{{.Code}}"><time datetime="{{.CreatedAt}}" title="{{taipeiDateTime .CreatedAt}}">{{ago .CreatedAt}}</time>{{if .EditedAt}}<span class="pill">已編輯</span>{{end}}</a></p>{{end}}
+
+{{define "row"}}<article class="row">
+{{template "avatar" .}}
+<div>
+{{template "byline" .}}
+{{if and .ShowRootContext (ne .ParentID 0) .RootTitle}}{{if .RootCode}}<a class="root-ctx" href="/p/{{.RootCode}}">回覆《{{.RootTitle}}》</a>{{else}}<p class="root-ctx">回覆《{{.RootTitle}}》</p>{{end}}{{end}}
+{{if eq .State "active"}}
+{{with .Title}}<a class="title" href="/p/{{$.Code}}">{{.}}</a>{{end}}
+{{with .Text}}<a class="text" href="/p/{{$.Code}}">{{.}}</a>{{end}}
+{{if .Photos}}<div class="photos">{{range .Photos}}<a class="photo-link" href="/p/{{$.Code}}"><img src="/api/media/{{.Name}}" width="{{.Width}}" height="{{.Height}}" alt="查看貼文附圖" loading="lazy"></a>{{end}}</div>{{end}}
+{{with .DisputeNote}}<p class="dispute">{{.}}</p>{{end}}
+{{template "counts" .}}
+{{else if gt .Replies 0}}
+<p class="counts"><a href="/p/{{.Code}}"><span><svg role="img" aria-label="留言"><use href="#bubble"/></svg>{{.Replies}}</span></a></p>
+{{end}}
+</div>
+</article>
+{{end}}
+
+{{define "reply"}}<article{{if .AuthorReply}} class="answer-parent"{{end}}>
+{{template "avatar" .}}
+<div>
+{{template "byline" .}}
+{{if eq .State "active"}}
+{{with .Title}}<a class="title" href="/p/{{$.Code}}">{{.}}</a>{{end}}
+{{with .Text}}<p class="text">{{linkify . $.Mentions}}</p>{{end}}
+{{if .Photos}}<div class="photos">{{range .Photos}}<a class="photo-link" href="/api/media/{{.Name}}" target="_blank" rel="noopener"><img src="/api/media/{{.Name}}" width="{{.Width}}" height="{{.Height}}" alt="留言附圖（點擊開啟原圖）" loading="lazy"></a>{{end}}</div>{{end}}
+{{with .DisputeNote}}<p class="dispute">{{.}}</p>{{end}}
+{{template "counts" .}}
+{{else if gt .Replies 0}}
+<p class="counts"><a href="/p/{{.Code}}"><span><svg role="img" aria-label="留言"><use href="#bubble"/></svg>{{.Replies}}</span></a></p>
+{{end}}
+</div>
+</article>
+{{if .AuthorReply}}<article>
+{{template "avatar" .AuthorReply}}
+<div>
+<p class="by">{{if .AuthorReply.Author}}<a class="author-link" href="/@{{.AuthorReply.Author}}">{{if .AuthorReply.AuthorName}}<b>{{.AuthorReply.AuthorName}}</b><span class="handle">@{{.AuthorReply.Author}}</span>{{else}}<b>@{{.AuthorReply.Author}}</b>{{end}}</a>{{end}}<span class="pill">作者</span><a class="when" href="/p/{{.AuthorReply.Code}}"><time datetime="{{.AuthorReply.CreatedAt}}" title="{{taipeiDateTime .AuthorReply.CreatedAt}}">{{ago .AuthorReply.CreatedAt}}</time>{{if .AuthorReply.EditedAt}}<span class="pill">已編輯</span>{{end}}</a></p>
+{{with .AuthorReply.Text}}<p class="text">{{linkify . $.AuthorReply.Mentions}}</p>{{end}}
+{{if .AuthorReply.Photos}}<div class="photos">{{range .AuthorReply.Photos}}<a class="photo-link" href="/api/media/{{.Name}}" target="_blank" rel="noopener"><img src="/api/media/{{.Name}}" width="{{.Width}}" height="{{.Height}}" alt="作者回覆附圖（點擊開啟原圖）" loading="lazy"></a>{{end}}</div>{{end}}
+{{with .AuthorReply.DisputeNote}}<p class="dispute">{{.}}</p>{{end}}
+{{template "counts" .AuthorReply}}
+{{if gt .Replies 1}}<a class="reply-more" href="/p/{{.Code}}">查看其他 {{sub .Replies 1}} 則回覆</a>{{end}}
+</div>
+</article>{{end}}
+{{end}}
+
+{{define "counts"}}<p class="counts"><button type="button" class="like" popovertarget="get-app"><svg role="img" aria-label="愛心"><use href="#heart"/></svg>{{if .Likes}}{{.Likes}}{{end}}</button><a href="/p/{{.Code}}"><span><svg role="img" aria-label="留言"><use href="#bubble"/></svg>{{if .Replies}}{{.Replies}}{{end}}</span></a></p>{{end}}
+
+{{define "more"}}{{if .Next}}<a class="more" href="{{.BasePath}}?sort={{.Sort}}{{if .Window}}&amp;window={{.Window}}{{end}}&amp;after={{.Next}}">下一頁</a>{{else if .Posts}}<p class="end"><svg aria-hidden="true"><use href="#check"/></svg>沒有更多內容</p>{{end}}{{end}}

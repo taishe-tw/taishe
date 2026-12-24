@@ -1,0 +1,12 @@
+# local sqlite database
+*.db
+*.db-wal
+*.db-shm
+
+# uploaded images (S3 in production)
+/media/
+
+# air hot-reload artifacts & local binary
+/tmp/
+/taishe
+/taishe-api

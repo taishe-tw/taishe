@@ -1,0 +1,21 @@
+# OS
+.DS_Store
+
+# logs
+*.log
+
+# backups
+*.bak
+
+# Xcode
+xcuserdata/
+ios/Local.xcconfig
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Secrets
+*.p8
+.env
+.env.*

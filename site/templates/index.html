@@ -1,0 +1,122 @@
+{{define "main"}}
+{{template "topbar" .}}
+{{/* 捲動的節奏靠每段的高度，天色怎麼換照它算在 site.css */}}
+<main>
+<section data-sky="dawn" class="hero">
+<div class="hero-grid">
+<div class="hero-copy">
+<h1><svg class="wordmark" viewBox="0 0 985.4 406.0" role="img" aria-label="台社"><path id="wordmark" fill="currentColor" d="M41.9 191.0C139.4 191.5 265.6 186.7 344.8 159.3C351.5 168.4 358.2 176.1 364.0 182.4C373.6 191.5 389.0 197.2 401.0 191.0C413.0 184.8 420.6 172.3 422.1 149.7C423.5 129.6 414.4 108.0 395.7 92.6C371.2 72.9 330.4 54.2 288.2 50.8L282.9 57.1C291.0 73.4 301.1 92.1 311.7 109.9C261.3 111.3 208.5 112.8 156.2 113.7C186.4 95.0 211.4 74.4 221.0 59.5C231.5 43.2 230.1 25.9 214.7 15.8C198.9 4.8 182.1 1.4 161.4 0.9C141.8 0.4 133.1 11.0 141.8 21.1L63.5 115.2C49.1 115.2 35.2 115.6 21.3 115.6C5.0 115.6 0.6 120.0 0.2 132.4C-1.3 162.7 6.9 190.0 41.9 191.0ZM17.0 374.8C17.0 398.8 23.7 403.2 52.5 403.2C90.9 403.2 100.0 397.9 102.4 382.5L318.9 382.5C320.3 398.4 326.6 403.2 353.9 403.2C398.1 403.2 405.3 396.0 404.8 364.8L403.8 270.2C414.4 262.0 418.2 243.3 413.9 231.3C409.1 217.9 380.3 198.7 356.8 198.7C347.2 198.7 338.1 204.4 330.9 212.6L97.1 212.6C90.9 205.9 76.5 202.0 45.8 202.0C24.6 202.0 17.9 212.6 17.9 230.8ZM102.9 319.2L102.9 276.0L319.4 276.0L318.9 319.2ZM792.4 43.2L792.4 126.7L728.6 126.7C711.8 126.7 706.0 132.4 707.0 147.8C709.9 189.6 716.6 192.0 735.3 192.0L792.4 192.0L792.4 329.2L709.9 329.2C692.6 329.2 686.8 335.0 687.8 350.8C691.1 394.0 697.9 396.4 717.1 396.4L946.5 396.4C964.7 396.4 985.4 369.6 985.4 353.7C985.4 338.8 952.7 311.5 937.9 311.5C926.8 311.5 913.4 322.0 908.1 329.2L873.1 329.2L873.1 192.0L941.2 192.0C959.0 192.0 978.7 166.0 978.7 150.7C978.7 136.3 947.5 109.9 933.1 109.9C922.5 109.9 909.5 120.0 904.3 126.7L873.1 126.7L873.1 51.8C873.1 40.8 878.3 31.6 875.0 24.0C871.6 14.8 859.1 9.1 845.2 8.1C831.3 7.2 810.2 9.6 794.3 16.8C779.9 23.5 778.5 39.8 792.4 43.2ZM533.7 287.0L539.0 291.3C557.2 289.9 575.5 282.7 592.7 271.6L592.3 383.0C592.3 401.2 599.5 406.0 622.5 406.0C663.8 406.0 672.4 402.7 672.4 372.9L672.4 248.1C678.7 257.2 685.4 265.4 690.2 271.2C696.9 279.3 704.6 280.8 713.2 275.5C723.3 268.8 727.6 258.2 728.1 245.2C728.6 233.2 724.3 222.2 714.2 214.0C704.1 206.4 687.8 198.7 671.0 193.4C686.8 171.3 698.8 148.8 705.5 129.6C717.5 125.2 724.3 112.3 722.8 99.8C721.4 86.4 696.4 60.4 679.1 59.5C672.4 59.0 665.2 62.8 658.5 69.1L652.7 69.1C663.3 58.0 667.6 46.0 668.1 34.0C668.6 22.5 662.3 12.0 649.9 6.7C633.1 -0.0 601.9 -1.5 585.5 1.4L581.2 7.6C585.5 29.7 601.4 54.7 615.8 69.1L562.0 69.1C547.1 69.1 541.9 74.8 542.8 88.3C545.7 126.2 551.0 129.6 569.2 129.6L625.4 129.6C598.5 176.1 553.9 251.0 533.7 287.0Z"/></svg></h1>
+<p class="slogan">台灣人自己的社群</p>
+<div class="cta-group">
+<a class="btn-store" href="{{.AppStoreURL}}">
+<svg class="apple-mark" viewBox="5.2 3.9 13.4 16.5" aria-hidden="true"><path id="apple-mark" fill="currentColor" d="M16.37 12.62c-.02-2.06 1.68-3.05 1.76-3.1-.96-1.4-2.46-1.59-2.99-1.61-1.27-.13-2.48.75-3.13.75-.64 0-1.64-.73-2.7-.71-1.39.02-2.67.81-3.39 2.06-1.45 2.51-.37 6.23 1.04 8.27.69 1 1.51 2.12 2.59 2.08 1.04-.04 1.43-.67 2.69-.67 1.25 0 1.61.67 2.71.65 1.12-.02 1.83-1.02 2.51-2.02.79-1.16 1.12-2.28 1.14-2.34-.02-.01-2.2-0.84-2.23-3.36ZM14.32 6.53c.57-.69.96-1.65.85-2.61-.83.03-1.83.55-2.42 1.24-.53.61-.99 1.59-.87 2.53.92.07 1.87-.47 2.44-1.16Z"/></svg>
+<span>App Store 下載</span>
+</a>
+<a class="btn-web" href="/hot">開啟網頁版</a>
+</div>
+</div>
+<div class="hero-stage">
+<div class="phone back" aria-hidden="true">
+<div class="phone-screen">
+<img src="/screens/boards.webp?v=2" alt="" width="720" height="1566" decoding="async">
+</div>
+</div>
+<div class="phone front">
+<div class="phone-screen">
+<img src="/screens/hot.webp?v=2" alt="台社 iOS App 熱門頁畫面，顯示除濕機請益、便當配菜討論與底部四格分頁含通知紅點" width="720" height="1566" fetchpriority="high" decoding="async">
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-sky="dawn" class="band">
+<div class="feature">
+<div class="feature-copy">
+<h2>所有帳號都是<mark>驗證過的台灣人</mark></h2>
+<p>我們提高了註冊門檻：建立帳號時需用手機感應一次護照晶片，確認你是一位真人，而且一個人只能有一個帳號。我們希望這裡的所有互動都是真實的。</p>
+<p class="action"><a href="/verify">我們為什麼用護照驗證？→</a></p>
+</div>
+<div class="feature-visual">
+<div class="panel sense">
+<div class="sense-stage" role="img" aria-label="中華民國護照不動，手機靠近後上緣前傾，碰到護照封面正中央，感應波紋擴散，螢幕顯示已驗證後手機才立起來"></div>
+<p class="sense-caption">把護照貼上手機背面感應晶片</p>
+</div>
+</div>
+</div>
+<div class="feature flip">
+<div class="feature-copy">
+<h2>永遠沒有<mark>廣告跟推薦演算法</mark></h2>
+<p>多數社群平台靠賣你的注意力維生，我們從一開始就拒絕這種商業模式。你想看什麼內容，完全由你自己決定。</p>
+<p class="action"><a href="/about#fairness">看我們為什麼不做演算法 →</a></p>
+</div>
+<div class="feature-visual">
+<div class="panel peek">
+<div class="phone">
+<div class="phone-screen">
+<img src="/screens/sort.webp?v=2" alt="台社熱門頁排序與時間範圍選單，可自由切換最多愛心、最多人討論與時間範圍" width="720" height="1566" loading="lazy" decoding="async">
+</div>
+</div>
+</div>
+</div>
+</div>
+</section>
+{{/* 清晨過渡到大白天晴空 */}}
+<div class="gap" data-sky="day">
+<div class="sky" aria-hidden="true"><div class="dawn"></div><div class="day"></div></div>
+</div>
+<section data-sky="day" class="band">
+<div class="feature">
+<div class="feature-copy">
+<h2>在社群裡，你依然<mark>保有隱私</mark></h2>
+<p>護照驗證不等於實名制。你不用公開真實身分，依然能用自訂帳號安心討論、尋求幫忙。</p>
+<p class="action"><a href="/about#privacy-line">看我們怎麼保護你的隱私 →</a></p>
+</div>
+<div class="feature-visual">
+<div class="panel peek">
+<div class="phone">
+<div class="phone-screen">
+<img src="/screens/profile.webp?v=3" alt="台社個人頁畫面，用戶以「不想被認出來」（@anon_9527）匿名發問職場調薪話題，同時仍顯示已驗證台灣人身分標示，不公開真實姓名" width="720" height="1566" loading="lazy" decoding="async">
+</div>
+</div>
+</div>
+</div>
+</div>
+<div class="feature flip">
+<div class="feature-copy">
+<h2>平台怎麼運作，<br><mark>全部攤在陽光下</mark></h2>
+<p>我們公開規則、執法與營運，用透明換取信任，也讓所有人隨時監督我們是否公平。</p>
+</div>
+<div class="feature-visual">
+<div class="open-cards">
+<a class="open-card" href="/rules">
+<svg class="card-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.4 5.2 6.1v5.6c0 4.5 2.9 7.8 6.8 9 3.9-1.2 6.8-4.5 6.8-9V6.1L12 3.4Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/></svg>
+<span>社群規範修訂</span>
+<span class="arrow" aria-hidden="true">→</span>
+</a>
+<a class="open-card" href="/log">
+<svg class="card-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="3.8" width="15" height="16.4" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M8.5 8.8h7M8.5 12.2h7M8.5 15.6h4.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+<span>違規處置紀錄</span>
+<span class="arrow" aria-hidden="true">→</span>
+</a>
+<a class="open-card" href="/open">
+<svg class="card-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 18.5h15M6.5 14.8l3.8-4.1 3.2 2.4 4-5.4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<span>公開數據</span>
+<span class="arrow" aria-hidden="true">→</span>
+</a>
+</div>
+</div>
+</div>
+</section>
+<section data-sky="day" class="closing" id="download">
+<svg class="wordmark small" viewBox="0 0 985.4 406.0" aria-hidden="true"><use href="#wordmark"/></svg>
+<p>「真實」是我們對這個社群的期許。如果你也在找這樣的地方，加入我們。</p>
+<div class="cta-group">
+<a class="btn-store" href="{{.AppStoreURL}}">
+<svg class="apple-mark" viewBox="5.2 3.9 13.4 16.5" aria-hidden="true"><use href="#apple-mark"/></svg>
+<span>App Store 下載</span>
+</a>
+<a class="btn-web" href="/hot">開啟網頁版</a>
+</div>
+</section>
+</main>
+{{end}}

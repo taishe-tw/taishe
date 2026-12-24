@@ -1,0 +1,838 @@
+{{define "guide-nav-list"}}
+<div class="nav-group">
+<p class="nav-group-title">開始使用</p>
+<ul>
+<li><a href="#surfaces">訪客、網頁版與 App</a></li>
+<li><a href="#signup">註冊與護照驗證</a></li>
+<li><a href="#login">登入、通行密鑰與取回</a></li>
+</ul>
+</div>
+<div class="nav-group">
+<p class="nav-group-title">瀏覽與發文</p>
+<ul>
+<li><a href="#browse">瀏覽、主題版與排序</a></li>
+<li><a href="#post">發文、留言與圖片</a></li>
+<li><a href="#edit">編輯、刪除與內容狀態</a></li>
+</ul>
+</div>
+<div class="nav-group">
+<p class="nav-group-title">互動與通知</p>
+<ul>
+<li><a href="#interact">愛心、儲存與個人頁</a></li>
+<li><a href="#notify">站內通知與推播</a></li>
+</ul>
+</div>
+<div class="nav-group">
+<p class="nav-group-title">安全與帳號</p>
+<ul>
+<li><a href="#block">單向封鎖</a></li>
+<li><a href="#report">檢舉與審核</a></li>
+<li><a href="#enforcement">處置、禁言與申訴</a></li>
+<li><a href="#data">匯出資料與刪除帳號</a></li>
+</ul>
+</div>
+<div class="nav-group">
+<p class="nav-group-title">規格總表</p>
+<ul>
+<li><a href="#specs">全站數值與上限總表</a></li>
+</ul>
+</div>
+{{end}}
+
+{{define "main"}}
+{{template "topbar" .}}
+
+<div class="guide-shell">
+<nav class="side-nav" aria-label="使用說明目錄">
+{{template "guide-nav-list"}}
+</nav>
+
+<main>
+<div class="page-head">
+<h1>台社使用說明</h1>
+<p class="lead">這份文件說明台社在 iOS App 與網頁版的操作方式、功能規則與全站上限。理念與隱私承諾見<a href="/about">關於台社</a>與<a href="/privacy">隱私政策</a>，違規紅線與處置階梯見<a href="/rules">社群規範</a>。</p>
+</div>
+
+<details class="side-nav-mobile">
+<summary>目錄</summary>
+<nav aria-label="本頁目錄">
+{{template "guide-nav-list"}}
+</nav>
+</details>
+
+<svg class="sr-defs" aria-hidden="true" focusable="false">
+<symbol id="m-ok" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5" fill="none" stroke="currentColor" stroke-width="2.1"/></symbol>
+<symbol id="m-warn" viewBox="0 0 20 20"><path d="M10 3.4 17 15.8H3Z" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"/></symbol>
+<symbol id="m-no" viewBox="0 0 20 20"><path d="M5 5l10 10M15 5 5 15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></symbol>
+</svg>
+
+<section class="qa" id="surfaces">
+<h2><a href="#surfaces">訪客、網頁版與 iOS App</a></h2>
+<p>不用建立帳號就能直接瀏覽全站公開討論。發文、留言、按愛心、儲存、訂閱主題版、封鎖與檢舉，須在 iOS App 完成一次中華民國護照驗證後使用。</p>
+
+<ul>
+<li><strong>網頁版（<a href="/hot">台社.tw/hot</a>）</strong>：公開唯讀瀏覽，可看熱門頁、主題版、貼文與留言串、公開編輯紀錄、他人個人頁，以及<a href="/log">違規處置紀錄</a>與<a href="/open">公開數據</a>。列表與留言中的留言圖示會進入內容頁。點內容頁主貼文的留言鍵，以及網頁上的愛心或「提議開新社群」鍵，會跳出下載 iOS App 的提示。熱門頁、主題版、貼文與個人頁皆不開放搜尋引擎收錄，官網說明頁與透明頁則開放收錄。</li>
+<li><strong>iOS App 訪客模式</strong>：須為支援 NFC 的 iPhone（iOS 26 以上）。底部採純圖示分頁列，訪客顯示 <strong>3</strong> 格（火焰為熱門、指南針為所有社群、人像為登入與註冊入口）。可完整瀏覽、切換排序與列表模式、放大分享圖片與拷貝文字，點按互動鍵時引導登入或註冊。</li>
+<li><strong>iOS App 已驗證帳號</strong>：底部分頁列為 <strong>4</strong> 格（多出鈴鐺為通知）。再點一次目前所在的分頁圖示，會退回該分頁第一層並捲回頂端。點「人像（個人頁）」右上角齒輪即可開啟「設定」。</li>
+<li><strong>分享連結與開 App</strong>：從 App 分享的貼文連結為 <code>taishe.tw/p/短碼</code>，在裝有 App 的 iPhone 上點擊 <code>taishe.tw</code> 或 <code>台社.tw</code> 的熱門、主題版、貼文或個人頁連結會直接開啟 App 對應畫面。</li>
+</ul>
+
+<p class="matrix-legend" aria-hidden="true">
+<span><svg class="st st-ok"><use href="#m-ok"/></svg>可使用</span>
+<span><svg class="st st-warn"><use href="#m-warn"/></svg>部分受限</span>
+<span><svg class="st st-no"><use href="#m-no"/></svg>不可使用</span>
+</p>
+
+<div class="table-wrap matrix perm-matrix">
+<table>
+<thead>
+<tr>
+<th scope="col">操作</th>
+<th scope="col" class="col-m">網頁版</th>
+<th scope="col" class="col-m">App 訪客</th>
+<th scope="col" class="col-m">已驗證</th>
+<th scope="col" class="col-m">禁言中</th>
+<th scope="col" class="col-m">待重設帳號</th>
+<th scope="col" class="col-m">永久停權</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row">閱讀公開貼文與留言</th>
+<td class="col-m" data-label="網頁版"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">可使用</span></td>
+<td class="col-m" data-label="App 訪客"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">可使用</span></td>
+<td class="col-m" data-label="已驗證"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">可使用</span></td>
+<td class="col-m" data-label="禁言中"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">可使用</span></td>
+<td class="col-m" data-label="待重設帳號"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">可使用</span></td>
+<td class="col-m" data-label="永久停權"><svg class="st st-warn" aria-hidden="true"><use href="#m-warn"/></svg><span class="sr-only">部分受限</span></td>
+</tr>
+<tr>
+<th scope="row">發文、留言、編輯、按愛心</th>
+<td class="col-m" data-label="網頁版"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">不可使用</span></td>
+<td class="col-m" data-label="App 訪客"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">不可使用</span></td>
+<td class="col-m" data-label="已驗證"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">可使用</span></td>
+<td class="col-m" data-label="禁言中"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">不可使用</span></td>
+<td class="col-m" data-label="待重設帳號"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">不可使用</span></td>
+<td class="col-m" data-label="永久停權"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">不可使用</span></td>
+</tr>
+<tr>
+<th scope="row">修改個人檔案與大頭貼</th>
+<td class="col-m" data-label="網頁版"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">不可使用</span></td>
+<td class="col-m" data-label="App 訪客"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">不可使用</span></td>
+<td class="col-m" data-label="已驗證"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">可使用</span></td>
+<td class="col-m" data-label="禁言中"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">不可使用</span></td>
+<td class="col-m" data-label="待重設帳號"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">不可使用</span></td>
+<td class="col-m" data-label="永久停權"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">不可使用</span></td>
+</tr>
+<tr>
+<th scope="row">儲存、訂閱、封鎖、檢舉、刪文</th>
+<td class="col-m" data-label="網頁版"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">不可使用</span></td>
+<td class="col-m" data-label="App 訪客"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">不可使用</span></td>
+<td class="col-m" data-label="已驗證"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">可使用</span></td>
+<td class="col-m" data-label="禁言中"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">可使用</span></td>
+<td class="col-m" data-label="待重設帳號"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">可使用</span></td>
+<td class="col-m" data-label="永久停權"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">不可使用</span></td>
+</tr>
+<tr>
+<th scope="row">提出申訴與匯出個人資料</th>
+<td class="col-m" data-label="網頁版"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">不可使用</span></td>
+<td class="col-m" data-label="App 訪客"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">不可使用</span></td>
+<td class="col-m" data-label="已驗證"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">可使用</span></td>
+<td class="col-m" data-label="禁言中"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">可使用</span></td>
+<td class="col-m" data-label="待重設帳號"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">可使用</span></td>
+<td class="col-m" data-label="永久停權"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">可使用</span></td>
+</tr>
+<tr>
+<th scope="row">刪除帳號</th>
+<td class="col-m" data-label="網頁版"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">不可使用</span></td>
+<td class="col-m" data-label="App 訪客"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">不可使用</span></td>
+<td class="col-m" data-label="已驗證"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">可使用</span></td>
+<td class="col-m" data-label="禁言中"><svg class="st st-warn" aria-hidden="true"><use href="#m-warn"/></svg><span class="sr-only">部分受限</span></td>
+<td class="col-m" data-label="待重設帳號"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">可使用</span></td>
+<td class="col-m" data-label="永久停權"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">不可使用</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="note"><strong>說明</strong>：永久停權者無法以帳號登入瀏覽，但仍可以訪客身分公開閱讀，並可憑原通行密鑰或備用碼開啟停權狀態頁申訴與匯出資料。禁言期間刪除帳號的冷卻期規則見<a href="#delete-account">永久刪除帳號與冷卻期</a>。</p>
+</section>
+
+<section class="qa" id="signup">
+<h2><a href="#signup">註冊與護照驗證</a></h2>
+<p>建立帳號不需填寫電子信箱、手機號碼或密碼，只要在 iOS App 用手機感應中華民國護照晶片一次。</p>
+
+<h3>資格與一人一帳號認定</h3>
+<ul>
+<li><strong>年齡限制</strong>：須年滿 <strong>13 歲</strong>（依護照晶片出生日期以台北時間判定）。滿 13 歲未滿 18 歲者，應先由法定代理人閱讀並同意<a href="/terms">服務條款</a>與<a href="/privacy">隱私政策</a>。</li>
+<li><strong>護照條件</strong>：僅接受仍在效期內、具備晶片的中華民國護照（效期截止日當天仍可驗證，隔日起無法使用）。</li>
+<li><strong>一人一帳號依據</strong>：護照晶片載有身分證字號時，系統以身分證字號辨識同一人，換發新護照不會多出第二個帳號名額。晶片沒有身分證字號的護照改以護照號碼辨識（換發後號碼會變更，無法對應回原帳號）。</li>
+</ul>
+
+<h3>註冊四步驟與常見擋下狀況</h3>
+<ol>
+<li><strong>解開護照晶片鎖（步驟 1/4）</strong>：手動輸入資料頁右上角護照號碼（最多 <strong>9 碼</strong>）、出生日期與效期截止日期，畫面上的立體護照會依欄位亮起提示。選完出生日期後會自動接續選效期。全程不開相機、不拍證件照片（詳見<a href="/verify#privacy">護照驗證做了什麼</a>）。</li>
+<li><strong>感應護照晶片（步驟 2/4）</strong>：感應前須先勾選同意<a href="/terms">服務條款</a>與<a href="/privacy">隱私政策</a>，再將護照封底貼緊手機背面上方保持不動，感應不到時請先取下厚保護殼或磁吸卡夾。讀取失敗可點「返回修改護照資訊」，先前填好的三項資料會保留。驗證通過後須在 <strong>15 分鐘</strong>內完成建帳，最多可嘗試 <strong>20 次</strong>帳號名稱，同護照重新驗證時舊結果會自動失效。</li>
+<li><strong>建立你的帳號（步驟 3/4）</strong>：設定永久帳號與選填顯示名稱，接著建立這支手機的通行密鑰。若當下取消或建立失敗，仍可先領取備用碼並在下一步重試，或之後再到「設定 → 帳號與安全」補建。</li>
+<li><strong>保存你的備用碼（步驟 4/4）</strong>：畫面會顯示 1 組 <strong>24 碼</strong>一次性備用碼，須先妥善保存並開啟「我已經存好這組備用碼」才能完成（無法下滑關閉）。建帳完成後會預設訂閱「<a href="/b/taishe">台社</a>」主題版。</li>
+</ol>
+<p class="note"><strong>驗證失敗常見原因</strong>：非中華民國護照、未滿 13 歲、護照已過期、刪帳號後仍在冷卻期內、裝置不支援 NFC、同一網路 24 小時內驗證已達 <strong>30 次</strong>上限，或這本護照已建立過帳號（同效期與更舊護照會被擋下，並立刻發送安全通知給原帳號。原帳號已永久停權時不通知）。</p>
+
+<div class="guide-screens">
+<figure>
+<img src="/screens/welcome.webp" alt="台社 iOS App 歡迎與登入畫面，提供使用護照建立帳號、為什麼用護照、使用通行密鑰登入與使用備用碼登入，底部訪客模式顯示三個圖示分頁" width="720" height="1566" loading="lazy" decoding="async">
+<figcaption>歡迎與登入頁：不需信箱、門號或密碼，從這裡建帳或登入。</figcaption>
+</figure>
+<figure>
+<img src="/screens/verify.webp" alt="台社解開護照晶片鎖畫面，顯示步驟 1/4 進度條、立體護照資料頁提示與護照號碼、出生日期、效期截止日期三個手動欄位" width="720" height="1566" loading="lazy" decoding="async">
+<figcaption>步驟 1/4：手動填資料頁三項資訊解開晶片鎖，全程不開相機。</figcaption>
+</figure>
+</div>
+
+<h3 id="profile">帳號與個人檔案欄位規格</h3>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th scope="col">欄位</th>
+<th scope="col">格式與上限</th>
+<th scope="col">修改與保留規則</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row">帳號（<code>@帳號</code>）</th>
+<td data-label="格式與上限"><strong>3 到 20 字元</strong>，限小寫英文、數字與底線（<code>_</code>）</td>
+<td data-label="修改與保留規則">系統保留名稱（例如 <code>admin</code>、<code>taishe</code>）不可註冊，建立後不可自行修改。僅在帳號名稱違反社群規範或無心撞名時，由台社收回並永久保留，於 App 內開放本人重設一次（設定後再度鎖定）。刪除帳號後原帳號名同樣永久保留，連本人都無法再註冊。</td>
+</tr>
+<tr>
+<th scope="row">顯示名稱</th>
+<td data-label="格式與上限">選填，最多 <strong>20 字</strong>，不可換行</td>
+<td data-label="修改與保留規則">可自由填中文稱呼並隨時修改（禁言或待重設帳號期間停用），留空時只顯示 <code>@帳號</code>。</td>
+</tr>
+<tr>
+<th scope="row">自我介紹</th>
+<td data-label="格式與上限">選填，最多 <strong>150 字</strong>、最多 <strong>4 行</strong></td>
+<td data-label="修改與保留規則">不可包含網址或網域名稱，隨時可修改（禁言或待重設帳號期間停用）。</td>
+</tr>
+<tr>
+<th scope="row">大頭貼</th>
+<td data-label="格式與上限">靜態圖片，伺服器收檔上限 <strong>4 MB</strong></td>
+<td data-label="修改與保留規則">由個人頁點大頭貼或進「編輯個人檔案」更換。App 會先自動置中裁切並轉成 <strong>512 × 512</strong> 靜態 JPEG（原圖或原況照片皆可直接選取，無手動裁切）並移除拍攝地點等隱藏資訊，可隨時更換或移除（禁言或待重設帳號期間停用）。</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="qa" id="login">
+<h2><a href="#login">登入、通行密鑰與帳號取回</a></h2>
+<p>台社日常使用通行密鑰登入，換機或異常時使用一次性備用碼。若兩者都遺失，可憑效期更新的新換發護照接手或重開帳號。</p>
+
+<figure class="g-diagram" aria-labelledby="flow-login-title">
+<div class="g-diagram-head">
+<p class="g-diagram-title" id="flow-login-title">無法登入與帳號取回流程</p>
+<p class="g-diagram-sub">依手邊還保留的憑證往下對應，同效期舊護照一律無法重新登入</p>
+</div>
+<ol class="g-flow">
+<li class="g-flow-step">
+<span class="g-flow-badge" aria-hidden="true">1</span>
+<p class="g-flow-q">手機上有通行密鑰（或已開 iCloud 鑰匙圈同步）</p>
+<p class="g-flow-a">點「使用通行密鑰登入」，透過 Face ID、Touch ID 或裝置解鎖直接進入。</p>
+</li>
+<li class="g-flow-step">
+<span class="g-flow-badge" aria-hidden="true">2</span>
+<p class="g-flow-q">沒有通行密鑰，手邊有 24 碼備用碼</p>
+<p class="g-flow-a">點「使用備用碼登入」輸入帳號與備用碼（登入後會登出其他裝置並換發新備用碼，詳細規則見下方<a href="#backup-code">一次性備用碼</a>）。</p>
+</li>
+<li class="g-flow-step is-accent">
+<span class="g-flow-badge" aria-hidden="true">3</span>
+<p class="g-flow-q">通行密鑰與備用碼都遺失，或有人複製你的舊護照晶片，搶先建立帳號</p>
+<p class="g-flow-a">從「使用護照建立帳號」或備用碼登入頁底部的「備用碼也遺失了？」進入，感應效期嚴格更新的新換發護照後選擇處理方式：</p>
+<div class="g-branches">
+<div class="g-branch g-branch-primary">
+<p class="g-branch-title">接手原本的帳號</p>
+<p>保留原帳號、貼文、儲存與禁言狀態。立即登出全部舊裝置、作廢所有舊通行密鑰與舊備用碼，並發給新備用碼。</p>
+</div>
+<div class="g-branch">
+<p class="g-branch-title">作廢舊帳號並建立新帳號</p>
+<p>立即刪除舊帳號（原帳號名永久保留），免等冷卻期直接建立新帳號。原帳號處於禁言期間時此選項停用。</p>
+</div>
+</div>
+</li>
+</ol>
+<p class="g-diagram-note"><strong>例外限制</strong>：同效期或更舊的護照一律無法接手或重開。永久停權帳號不可接手也不可重開，僅能憑原通行密鑰或備用碼進入停權狀態頁。</p>
+</figure>
+
+<h3 id="passkey">通行密鑰（Passkey）</h3>
+<ul>
+<li><strong>運作方式</strong>：由手機系統保管，靠 Face ID、Touch ID 或裝置解鎖登入。護照只在建帳時驗證一次，之後護照過期或換發都不影響登入。</li>
+<li><strong>跨裝置與數量</strong>：開啟 iCloud 鑰匙圈或密碼管理員同步時，換新 iPhone 會自動帶入通行密鑰。在另一台已登入裝置開啟「設定 → 帳號與安全」可替該裝置新增通行密鑰，沒有數量上限。</li>
+<li><strong>保留下限與顯示資訊</strong>：至少須保留 <strong>1 把</strong>通行密鑰才能移除其他把。清單只顯示裝置型別（例如 iPhone、iPad）與建立、上次使用時間，不讀取你幫手機取的名字。</li>
+</ul>
+
+<h3 id="backup-code">一次性備用碼</h3>
+<ul>
+<li><strong>固定 1 組 24 碼</strong>：每 4 碼一段、共 6 段，僅在產生當下顯示一次。點「拷貝備用碼」後，系統會在 <strong>2 分鐘</strong>後自動清除剪貼簿，且不透過通用剪貼簿同步到其他裝置。</li>
+<li><strong>使用備用碼登入</strong>：輸入時不分大小寫、可省略連字號。登入成功後原備用碼立即作廢並產生新備用碼，同時強制登出其他裝置、發送安全通知給舊裝置，並自動跳出系統視窗引導建立通行密鑰（可取消）。既有的舊通行密鑰不會自動刪除，手機遺失時須到「設定 → 帳號與安全」手動移除。</li>
+<li><strong>重新產生</strong>：懷疑備用碼外洩時，可在「設定 → 帳號與安全」隨時重新產生，舊備用碼立刻失效。</li>
+</ul>
+
+<h3 id="session-security">登入效期、裝置與二次驗證</h3>
+<ul>
+<li><strong>單次登入效期</strong>：每次登入固定有效 <strong>90 天</strong>（持續使用不會自動延長），期滿須重新登入。</li>
+<li><strong>手動登出</strong>：可在「設定 → 登出」登出目前裝置，清除手機上的本機快取與登入狀態。若帳號目前沒有通行密鑰，登出前系統會提醒你之後只能用備用碼登入。</li>
+<li><strong>登出其他裝置</strong>：有其他已登入裝置時，「設定 → 帳號與安全」會顯示「登出其他 N 個裝置」，點按後立即登出其他裝置並停收推播，不需二次驗證。</li>
+<li><strong>4 項需要二次驗證的操作</strong>：新增通行密鑰、移除通行密鑰、重新產生備用碼、永久刪除帳號，一律須再驗證一次通行密鑰。本機無通行密鑰時改輸入現有備用碼（此處確認不消耗備用碼）。</li>
+</ul>
+
+<div class="guide-screens">
+<figure>
+<img src="/screens/security.webp" alt="台社設定內的帳號與安全頁面，列出通行密鑰管理、重新產生備用碼、處置與申訴紀錄、匯出個人資料與刪除帳號" width="720" height="1566" loading="lazy" decoding="async">
+<figcaption>個人頁右上角齒輪 → 帳號與安全：集中管理通行密鑰、備用碼、申訴、匯出與刪帳號。</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="qa" id="browse">
+<h2><a href="#browse">瀏覽、主題版與排序</a></h2>
+<p>台社沒有推薦演算法、不記錄看過哪些貼文，也沒有站內搜尋。清單每頁載入 <strong>30 則</strong>，排序與時間範圍都由你自己決定。</p>
+
+<h3>主題版、訂閱與隱藏</h3>
+<ul>
+<li><strong>目前開放的主題版</strong>：App 分頁稱「所有社群」，單一討論空間在本頁統稱「主題版」，目前開放「<a href="/b/taishe">台社</a>」（平台公告、規範提案、開版提議、問題回報與站務討論。新帳號預設訂閱，首次進入會跳說明卡，點標題列可重看，也可由「設定 → 問題回報與站務討論」直接開啟）、「<a href="/b/chat">閒聊</a>」（生活與尚未拆版的話題）與「<a href="/b/news">新聞</a>」（台灣與國際公共新聞）。</li>
+<li><strong>訂閱與未讀圓點</strong>：在「所有社群」點星號訂閱，已訂閱的主題版會置頂分區。當已訂閱版出現他人（不含自己與已封鎖帳號）的新貼文時會亮起珊瑚色未讀圓點，點進該版才會消除。</li>
+<li><strong>從熱門頁隱藏主題版</strong>：可在該版右上選單或「設定 → 熱門頁顯示的社群」將不想看的版自熱門頁隱藏。隱藏只影響你自己在 App 的熱門頁，隨時仍能從「所有社群」進入閱讀與發文。若全部主題版皆已隱藏，熱門頁會提示前往管理。</li>
+<li><strong>提議開新社群</strong>：在「所有社群」點「提議開新社群」，填寫社群名稱（最多 <strong>15 字</strong>，不可換行或含網址）、選填討論內容，並勾選或填寫至少一項理由。送出後會以「開版提議：社群名稱」自動發文到「台社」版公開討論，並計入一般發文額度。</li>
+</ul>
+
+<h3>排序方式與列表顯示</h3>
+<ul>
+<li><strong>熱門頁（記住偏好）</strong>：預設「最多愛心」「近 24 小時」，可切換「最多人討論」（依不重複留言人數計算，排除作者本人、已刪除與停權帳號），時間範圍可選近 24 小時、近 7 天或近 30 天。愛心或討論數相同時，較新的貼文排前面。近 24 小時不足 <strong>10 篇</strong>時頁尾出現「查看近 7 天」快捷鍵。你選的排序、時間範圍與列表顯示模式都會自動記住。</li>
+<li><strong>主題版頁（每次重置）</strong>：每次進入皆重置為「最新」，離開不記憶上次排序。切到「最多愛心」或「最多人討論」時，時間範圍可選近 24 小時、近 7 天（預設）、近 30 天或「全部」。該區間不足 <strong>10 篇</strong>時，頁尾會出現「查看全部時間」快捷鍵。</li>
+<li><strong>列表顯示模式</strong>：在篩選選單切換「顯示內文與圖片」（預設，主貼文預覽最多 3 行內文與橫滑附圖）或「只顯示標題」（有附圖時改在作者列旁顯示圖片張數小標。「只顯示標題」不顯示爭議加註）。</li>
+</ul>
+
+<div class="guide-screens">
+<figure>
+<img src="/screens/boards.webp?v=3" alt="台社所有社群頁畫面，上方顯示已訂閱的台社版，下方為閒聊與新聞與提議開新社群入口" width="720" height="1566" loading="lazy" decoding="async">
+<figcaption>所有社群：已訂閱與其他社群分區顯示，點星號切換訂閱，底部可提議開新社群。</figcaption>
+</figure>
+<figure>
+<img src="/screens/sort.webp?v=2" alt="台社熱門頁篩選選單，提供最多愛心與最多人討論排序、時間範圍、顯示內文與圖片或只顯示標題及管理熱門頁顯示的社群" width="720" height="1566" loading="lazy" decoding="async">
+<figcaption>篩選選單：切換排序、時間範圍、「只顯示標題」模式與熱門頁顯示的社群。</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="qa" id="post">
+<h2><a href="#post">發文、留言與圖片</a></h2>
+<p>在熱門頁點右上角 <code>＋</code> 會先選主題版，在主題版內點 <code>＋</code> 直接撰寫。貼文發布後關閉視窗回到列表；一般取消不自動暫存（有內容時會跳放棄確認），若撰寫中途遇到登入失效則會暫存草稿，同帳號重新登入後自動還原。字數接近上限時自動顯示計數（標題 80 字起、內文 8,000 字起、留言 1,600 字起）。</p>
+
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th scope="col">項目</th>
+<th scope="col">上限與格式</th>
+<th scope="col">規則說明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row">貼文標題</th>
+<td data-label="上限與格式">必填，最多 <strong>100 字</strong></td>
+<td data-label="規則說明">不可換行，不可包含網址或網域名稱。</td>
+</tr>
+<tr>
+<th scope="row">貼文內文</th>
+<td data-label="上限與格式">選填，最多 <strong>10,000 字</strong></td>
+<td data-label="規則說明">App 會自動將內文中的網址與網域名稱（包含未寫 <code>https://</code> 的網域）轉成可點擊連結。網頁版僅轉換 <code>http://</code> 與 <code>https://</code> 開頭的網址。</td>
+</tr>
+<tr>
+<th scope="row">貼文附圖</th>
+<td data-label="上限與格式">最多 <strong>9 張</strong></td>
+<td data-label="規則說明">靜態圖檔，可點縮圖預覽與移除，不支援拖曳調換順序。</td>
+</tr>
+<tr>
+<th scope="row">留言</th>
+<td data-label="上限與格式">最多 <strong>2,000 字</strong>、最多 <strong>1 張</strong>圖</td>
+<td data-label="規則說明">文字或圖片至少擇一，支援多層回覆。</td>
+</tr>
+<tr>
+<th scope="row">@提到</th>
+<td data-label="上限與格式">每則最多 <strong>5 個</strong>不重複帳號</td>
+<td data-label="規則說明">標題與內文合併計算，不存在的帳號也算一個。於文字尾端輸入 <code>@</code> 可依帳號或顯示名稱即時搜尋最多 <strong>8 筆</strong>候選（排除自己與已封鎖帳號）。對方若關閉「允許被其他人 @ 提到」，文內留純文字且不通知。</td>
+</tr>
+<tr>
+<th scope="row">發文與留言頻率</th>
+<td data-label="上限與格式">貼文 <strong>5 篇／24 小時</strong>、留言 <strong>100 則／24 小時</strong></td>
+<td data-label="規則說明">皆採往前推算計算。貼文另限同版每小時 <strong>2 篇</strong>、兩篇間隔 <strong>60 秒</strong>（刪文不退還額度）。留言另限每分鐘 <strong>5 則</strong>。</td>
+</tr>
+<tr>
+<th scope="row">圖片上傳頻率</th>
+<td data-label="上限與格式"><strong>30 張／24 小時</strong></td>
+<td data-label="規則說明">貼文附圖、留言附圖與更換大頭貼合併計算。未通過掃描拒收仍計 1 次，僅掃描服務故障時退還額度。</td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<figure class="g-diagram" aria-labelledby="pipe-media-title">
+<div class="g-diagram-head">
+<p class="g-diagram-title" id="pipe-media-title">圖片上傳與安全處理流程</p>
+<p class="g-diagram-sub">首次傳圖或換大頭貼前會先取得同意，登出後重新登入會再次確認</p>
+</div>
+<ol class="g-pipe">
+<li>
+<span class="g-pipe-num" aria-hidden="true">1</span>
+<p class="g-pipe-title">手機先縮圖並移除個資</p>
+<p class="g-pipe-desc">選原圖或原況照片皆會轉成單張靜態 JPEG（貼文長邊 1600 像素、大頭貼 512 × 512），移除拍攝地點與相機資訊。</p>
+</li>
+<li>
+<span class="g-pipe-num" aria-hidden="true">2</span>
+<p class="g-pipe-title">伺服器二次檢查</p>
+<p class="g-pipe-desc">驗證收到檔案在 4 MB 與尺寸上限（寬 1600、高 4096、800 萬像素）內，拒收動態圖檔並再清一次隱藏資訊區段。</p>
+</li>
+<li>
+<span class="g-pipe-num" aria-hidden="true">3</span>
+<p class="g-pipe-title">東京即時掃描</p>
+<p class="g-pipe-desc">送往 AWS 東京區 Rekognition 檢查露骨色情與血腥暴力。依 AWS 文件不保存圖片，台社也已設定不供訓練。不合規或故障會立刻拒收。</p>
+</li>
+<li>
+<span class="g-pipe-num" aria-hidden="true">4</span>
+<p class="g-pipe-title">台北私有儲存</p>
+<p class="g-pipe-desc">存於 AWS 台北區 S3，讀取時產生 5 分鐘效期簽名連結。已上傳但未發布的草稿圖滿 24 小時自動清除。</p>
+</li>
+</ol>
+</figure>
+
+<div class="guide-screens">
+<figure>
+<img src="/screens/compose.webp" alt="台社新貼文撰寫畫面，頂部顯示閒聊主題版與發布鍵，內含標題、內容區與左下角加入圖片按鈕" width="720" height="1566" loading="lazy" decoding="async">
+<figcaption>撰寫貼文：確認主題版後輸入標題與內容，左下角可加入最多 9 張圖片。</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="qa" id="edit">
+<h2><a href="#edit">編輯、刪除與內容狀態</a></h2>
+
+<h3>編輯規則與 5 分鐘寬限期</h3>
+<p>主貼文可修改標題、內文與圖片，不能更換主題版。留言可修改內文與圖片。沒有編輯時限，但每小時最多編輯 <strong>20 次</strong>，每則內容累計留下 <strong>50 筆</strong>公開編輯紀錄後即無法再編輯（寬限期內修改不計入 50 筆，但計入每小時 20 次）。鎖定中的討論串不可編輯。編輯時補上的 <code>@提到</code> 會變成連結，但不會補發通知。</p>
+
+<figure class="g-diagram" aria-labelledby="edit-rule-title">
+<div class="g-diagram-head">
+<p class="g-diagram-title" id="edit-rule-title">編輯會不會留下公開紀錄？</p>
+<p class="g-diagram-sub">寬限期須同時符合以下四個條件，任一不符即公開修改前原文</p>
+</div>
+<div class="g-cond-box">
+<p class="g-cond-label">同時符合以下四項</p>
+<ul class="g-cond-chips">
+<li>發布 5 分鐘內</li>
+<li>目前 0 顆愛心</li>
+<li>目前 0 則留言</li>
+<li>從未留過編輯紀錄</li>
+</ul>
+</div>
+<div class="g-outcomes">
+<div class="g-outcome g-outcome-ok">
+<p class="g-outcome-title">全部符合：直接更新</p>
+<p>不標示「已編輯」，也不留下公開編輯紀錄。</p>
+</div>
+<div class="g-outcome g-outcome-log">
+<p class="g-outcome-title">任一不符：公開留存舊版</p>
+<p>標示「已編輯」，所有人可點開檢視每次修改前的完整標題與內文。更換或移除圖片僅註記「已更換或移除圖片」，不保留舊圖。</p>
+</div>
+</div>
+<p class="g-diagram-note"><strong>提醒</strong>：如果不小心發到不該公開的個人資料，請直接刪除重發，不要只靠編輯蓋掉。只有刪除內容時，公開編輯紀錄才會一併清除。</p>
+</figure>
+
+<h3>刪除貼文與留言</h3>
+<p>刪除立即生效且無法復原，立刻清空作者、標題、內文與公開編輯紀錄（禁言期間或討論串鎖定時仍可刪除自己的內容）。主貼文及底下還有回覆（包含自己回覆自己）的留言會保留「已刪除」標示，沒有子回覆的留言會直接消失。若某則已刪除留言底下的最後一則子回覆也被刪除，該已刪除標示會一併收掉消失。未處於 <strong>180 天</strong>存證凍結中的圖片會立即刪除。若內容已被檢舉或處置而處於存證凍結中，原文、公開編輯紀錄與圖片都會立刻停止公開，但存證副本仍會留到存證期滿後自動清除。</p>
+
+<h3>內容消失或受限時會看到什麼</h3>
+<div class="table-wrap state-table">
+<table>
+<thead>
+<tr>
+<th scope="col">狀態</th>
+<th scope="col">主貼文</th>
+<th scope="col">有子回覆的留言</th>
+<th scope="col">無子回覆的留言</th>
+<th scope="col">後續行為與存證</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row">自行刪除</th>
+<td data-label="主貼文">原連結與已儲存清單顯示「已刪除」，自熱門頁與主題版列表消失</td>
+<td data-label="有子回覆的留言">顯示「已刪除」，保留底下討論</td>
+<td data-label="無子回覆的留言">直接消失</td>
+<td data-label="後續行為與存證">不可再直接回覆或按愛心。未存證的圖片立即刪除，存證中的副本留至期滿清除。</td>
+</tr>
+<tr>
+<th scope="row">違規下架</th>
+<td data-label="主貼文">顯示「此內容因違反（條款）已移除」與案件編號連結</td>
+<td data-label="有子回覆的留言">顯示「此內容因違反（條款）已移除」與案件編號連結</td>
+<td data-label="無子回覆的留言">保留移除標示與案件編號連結</td>
+<td data-label="後續行為與存證">主貼文下架鎖定整串，留言下架鎖定直接回覆。作者不可編輯或刪文，原文與附圖存證 <strong>180 天</strong>。</td>
+</tr>
+<tr>
+<th scope="row">發錯主題版移除</th>
+<td data-label="主貼文">顯示「此貼文因發錯主題版已移除」與紀錄連結</td>
+<td data-label="有子回覆的留言">僅適用主貼文</td>
+<td data-label="無子回覆的留言">僅適用主貼文</td>
+<td data-label="後續行為與存證">鎖定整串討論、不記違規次數、不建 180 天存證。</td>
+</tr>
+<tr>
+<th scope="row">暫時隱藏審核中</th>
+<td data-label="主貼文">顯示「此內容目前暫時隱藏審核中」</td>
+<td data-label="有子回覆的留言">顯示「此內容目前暫時隱藏審核中」</td>
+<td data-label="無子回覆的留言">保留暫時隱藏標示</td>
+<td data-label="後續行為與存證">鎖定回覆與按愛心、不記違規、不進公開紀錄，站內通知作者並存證 <strong>180 天</strong>。解除隱藏即恢復。</td>
+</tr>
+<tr>
+<th scope="row">帳號永久停權</th>
+<td data-label="主貼文">自全站列表隱藏，原連結顯示「此帳號已停權，內容已隱藏」</td>
+<td data-label="有子回覆的留言">顯示「此帳號已停權，內容已隱藏」</td>
+<td data-label="無子回覆的留言">直接消失</td>
+<td data-label="後續行為與存證">不可回覆或按愛心。滿 <strong>180 天</strong>且無待審申訴與未到期存證時抹除原文與附圖。</td>
+</tr>
+<tr>
+<th scope="row">被我封鎖的帳號</th>
+<td data-label="主貼文">從我的畫面隱藏</td>
+<td data-label="有子回覆的留言">摺疊為「已封鎖帳號的內容」</td>
+<td data-label="無子回覆的留言">從我的畫面隱藏</td>
+<td data-label="後續行為與存證">只影響我自己的畫面，解除封鎖立即恢復顯示。</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="qa" id="interact">
+<h2><a href="#interact">愛心、儲存、討論串與個人頁</a></h2>
+
+<h3>匿名愛心與私人儲存</h3>
+<ul>
+<li><strong>愛心不公開名單</strong>：對所有使用者（包含貼文作者）永不公開誰按過愛心。你可以對自己的內容按愛心（不會觸發里程碑通知），隨時再點一次收回，並於自己個人頁的「愛心」分頁回顧（依最近操作排序）。每分鐘最多操作 <strong>30 次</strong>（含收回）。資料庫仍會留存紀錄以防止重複按愛心，依法調取邊界見<a href="/privacy#rights">隱私政策第 6 條</a>。</li>
+<li><strong>私人儲存</strong>：貼文與留言皆可點書籤圖示儲存，完全私人且不通知作者，收在自己個人頁的「已儲存」分頁（依儲存時間由新到舊）。若已儲存的內容事後被刪除、下架或隱藏，清單仍會保留標示方便你手動取消儲存（封鎖對方後則自清單隱藏）。</li>
+</ul>
+
+<h3>討論串、圖片檢視與操作選單</h3>
+<ul>
+<li><strong>留言排序與原貼文作者回覆</strong>：列表顯示的留言數僅計直接回覆。主貼文底下留言預設依「最多愛心」（同分時較早的在前），點進單一留言的子回覆串預設依「最早」，兩者皆可切換「最多愛心」「最早」「最新」。從回覆推播點入時自動切至「最新」。原貼文作者的第一則回覆會直接展開接在該留言下方並標示「作者」，其餘回覆收成「查看其他 N 則回覆」。深層子回覆頂端附「查看原貼文」。</li>
+<li><strong>圖片放大與儲存</strong>：點開圖片進入全螢幕檢視，可左右滑動，雙擊放大約 <strong>2.5 倍</strong>、雙指捏合最高放大至 <strong>4 倍</strong>，右上角可儲存到照片圖庫或分享。</li>
+<li><strong><code>⋯</code> 選單與長按</strong>：列表列可長按或點 <code>⋯</code>（貼文內頁主貼文長按為選取文字，操作請點 <code>⋯</code>），提供分享連結、拷貝連結、拷貝文字、靜音通知，以及自己的編輯／刪除或他人的檢舉／封鎖。</li>
+</ul>
+
+<h3 id="profile-page">個人頁公開與私人內容</h3>
+<p>任何人的個人頁（含網頁版 <code>/@帳號</code>）公開顯示大頭貼、顯示名稱、<code>@帳號</code>、「已驗證台灣人身分」標示、加入年月、自我介紹，以及「貼文」「留言」兩分頁（留言列會註明「回覆《原貼文標題》」）。不顯示粉絲數、追蹤數或累計愛心數。看自己的個人頁時會多出「愛心」「已儲存」分頁與頂端安全提醒橫幅（待重設帳號、禁言到期日），且自己的基本資料支援離線檢視。</p>
+
+<div class="guide-screens">
+<figure>
+<img src="/screens/profile.webp?v=3" alt="台社公開個人頁畫面，顯示顯示名稱、@帳號、已驗證台灣人身分標示、加入年月、自我介紹與貼文、留言分頁，不顯示粉絲數" width="720" height="1566" loading="lazy" decoding="async">
+<figcaption>公開個人頁：顯示已驗證台灣人身分、加入年月與公開發言，沒有粉絲數與追蹤數。</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="qa" id="notify">
+<h2><a href="#notify">站內通知與推播</a></h2>
+<p>通知分「安全與處置通知」（置頂）與「互動與檢舉結果」兩區，右上角提供「全部已讀」，不提供手動刪除單則通知。未讀圓點為珊瑚色代表計入未讀紅點數，灰色代表不計入。點擊處置通知會開啟「處置與申訴紀錄」、安全通知開啟「帳號與安全」、互動通知直達貼文。</p>
+
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th scope="col">通知類型</th>
+<th scope="col">置頂與可否關閉</th>
+<th scope="col">未讀紅點</th>
+<th scope="col">手機推播預設</th>
+<th scope="col">保留上限</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row">帳號安全提醒</th>
+<td data-label="置頂與可否關閉">置頂，不可關閉</td>
+<td data-label="未讀紅點">計入（珊瑚點）</td>
+<td data-label="手機推播預設">常駐開啟</td>
+<td data-label="保留上限">保留至刪除帳號</td>
+</tr>
+<tr>
+<th scope="row">社群處置通知</th>
+<td data-label="置頂與可否關閉">置頂，不可關閉</td>
+<td data-label="未讀紅點">計入（珊瑚點）</td>
+<td data-label="手機推播預設">常駐開啟</td>
+<td data-label="保留上限">保留至刪除帳號</td>
+</tr>
+<tr>
+<th scope="row">新回覆</th>
+<td data-label="置頂與可否關閉">一般，可關推播</td>
+<td data-label="未讀紅點">計入（珊瑚點）</td>
+<td data-label="手機推播預設">預設開啟</td>
+<td data-label="保留上限"><strong>90 天</strong>、最多 <strong>200 則</strong></td>
+</tr>
+<tr>
+<th scope="row">被其他人 @ 提到</th>
+<td data-label="置頂與可否關閉">一般，可關推播或關閉被 @</td>
+<td data-label="未讀紅點">計入（珊瑚點）</td>
+<td data-label="手機推播預設">預設開啟</td>
+<td data-label="保留上限"><strong>90 天</strong>、最多 <strong>200 則</strong></td>
+</tr>
+<tr>
+<th scope="row">愛心累計里程碑</th>
+<td data-label="置頂與可否關閉">一般，可關推播</td>
+<td data-label="未讀紅點">不計入（灰點）</td>
+<td data-label="手機推播預設">預設開啟</td>
+<td data-label="保留上限"><strong>90 天</strong>、最多 <strong>200 則</strong></td>
+</tr>
+<tr>
+<th scope="row">檢舉處理結果</th>
+<td data-label="置頂與可否關閉">一般，可關推播</td>
+<td data-label="未讀紅點">不計入（灰點）</td>
+<td data-label="手機推播預設">預設關閉</td>
+<td data-label="保留上限"><strong>90 天</strong>、最多 <strong>200 則</strong></td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<ul>
+<li><strong>回覆合併與通知對象</strong>：只通知直接被回覆的作者（樓中樓不通知原貼文作者）。同一則回覆同時回覆你又 <code>@提到</code> 你，只發一則通知。同一則內容在 <strong>10 分鐘</strong>內若前一則回覆通知尚未閱讀，新回覆會合併更新在同一則通知且不再重複推播。</li>
+<li><strong>愛心里程碑</strong>：每則內容累計達 <strong>1、5、10、25、50、100、250、500、1,000</strong> 顆愛心時各通知一次，每檔只觸發一次，收回再按不會重複通知。</li>
+<li><strong>單篇靜音</strong>：在任何貼文或留言的 <code>⋯</code> 選單點「靜音這篇通知」，會對整串討論生效，停收該串所有回覆、<code>@提到</code> 與愛心里程碑通知，隨時可再點「取消靜音通知」。</li>
+<li><strong>推播時機與加密</strong>：剛打開 App 不會跳推播權限請求，首次發文或留言後才會詢問。也可到「設定 → 通知與 @ 提到」手動開啟或調整各項開關（關閉推播只停手機通知，站內通知仍會保留）。每個帳號最多登記 <strong>20 台</strong>推播裝置，正文由伺服器以該裝置專屬金鑰加密後送出，抵達手機後再解密顯示，Apple 無法讀取通知正文。</li>
+</ul>
+
+<div class="guide-screens">
+<figure>
+<img src="/screens/notify.webp?v=2" alt="台社設定內的通知與 @ 提到頁面，顯示系統推播權限、允許被其他人 @ 提到與四項互動與檢舉推播開關" width="720" height="1566" loading="lazy" decoding="async">
+<figcaption>設定 → 通知與 @ 提到：分別開關 @ 提到權限與各項推播，安全與處置通知常駐開啟。</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="qa" id="block">
+<h2><a href="#block">單向封鎖</a></h2>
+<p>封鎖沒有人數上限，可由貼文 <code>⋯</code> 選單、對方個人頁 <code>⋯</code> 選單或送出違規檢舉後的完成頁操作。解除封鎖可到「設定 → 已封鎖的帳號」或直接到對方個人頁點「解除封鎖」。</p>
+
+<figure class="g-diagram" aria-labelledby="block-split-title">
+<div class="g-diagram-head">
+<p class="g-diagram-title" id="block-split-title">單向封鎖的雙方視角</p>
+<p class="g-diagram-sub">封鎖只影響你登入後的 App 畫面，不通知對方也不影響公開討論秩序</p>
+</div>
+<div class="g-split">
+<div class="g-side g-side-you">
+<p class="g-side-title">你看到的畫面</p>
+<ul>
+<li>看不到對方的主貼文、無子回覆留言、公開編輯紀錄，以及已儲存與愛心清單內對方的內容。</li>
+<li>有子回覆的留言摺疊顯示為「已封鎖帳號的內容」。</li>
+<li>對方個人頁顯示「已封鎖 @帳號」並附解除鍵。</li>
+<li>不收對方的回覆與 <code>@提到</code> 通知，對方的發文不觸發版內未讀圓點，也不出現在 <code>@</code> 搜尋。</li>
+</ul>
+</div>
+<div class="g-side g-side-them">
+<p class="g-side-title">對方看到的畫面</p>
+<ul>
+<li>不會收到任何被封鎖的通知。</li>
+<li>仍可正常瀏覽你的公開貼文、留言、個人頁與公開編輯紀錄。</li>
+<li>仍可在公開討論串留言或按愛心（按下的愛心仍計入總數與里程碑）。</li>
+</ul>
+</div>
+</div>
+<p class="g-diagram-note"><strong>補充</strong>：網頁版沒有登入功能，不受封鎖影響。封鎖前已經收到的舊通知也不會事後刪除。</p>
+</figure>
+</section>
+
+<section class="qa" id="report">
+<h2><a href="#report">檢舉、審核與爭議處理</a></h2>
+<ul>
+<li><strong>檢舉方式與上限</strong>：貼文、留言與個人檔案都能檢舉（不能檢舉自己，同一則內容審核完成前不可重複檢舉），每 24 小時上限 <strong>20 次</strong>，可附最多 <strong>200 字</strong>補充說明。檢舉項目依<a href="/rules">社群規範</a>分成三層十五項，檢舉主貼文時另有「發錯主題版（只移除不記違規）」。送出一般違規檢舉後，完成頁會詢問是否同時封鎖對方。</li>
+<li><strong>人工審核、緊急先藏與 180 天存證</strong>：檢舉一律以 <strong>24 小時</strong>內人工檢視為處理標準。兒少性剝削、未經同意私密影像、暴力威脅、鼓勵自殺自殘、肉搜個資與詐騙與違法管制商品六類重大安全與違法檢舉會即時觸發營運告警優先處理。其中前五類人身安全緊急檢舉若累計達 <strong>3 位</strong>獨立已驗證帳號回報同一則貼文或留言，系統會先自動設為「暫時隱藏審核中」並發送站內置頂通知給作者（不記違規，經確認無違規立即恢復公開）。檢舉人身分對其他使用者保密。一般違規檢舉送出當下會凍結原文、公開編輯紀錄與附圖存證 <strong>180 天</strong>（「發錯主題版」不建存證，檢舉經審核判定未違規時，該筆檢舉建立的存證會立即解除）。上述六類重大安全與違法檢舉、機關調取存證與永久停權的 180 天存證副本，會一併凍結當時的推播位址、加密代碼與尚在 <strong>7 天</strong>內的寫入／傳圖連線 IP，供司法機關依法調取並於期滿自動清除。審核結案後不論是否違規，都會發站內通知給檢舉人。未註冊者亦可寄信至 <a href="mailto:contact@taishe.tw">contact@taishe.tw</a> 通報。</li>
+<li><strong>權利爭議的中立處置</strong>：未違反社群規範但涉及名譽或其他權利爭議時，台社得依<a href="/terms#legal-requests">服務條款第 8 條</a>先將內容設為「暫時隱藏審核中」（鎖定回覆與愛心並存證 180 天），或於內容下方加上灰底「爭議加註」框。這兩項皆不記違規、不進公開處置紀錄，也不會建立 App 內申訴案件編號，但會發送站內置頂通知與推播告知作者。若作者要提出說明或佐證，可透過<a href="/contact">聯絡我們</a>信箱聯繫台社。</li>
+</ul>
+
+<div class="guide-screens">
+<figure>
+<img src="/screens/report.webp?v=2" alt="台社檢舉這篇貼文畫面，顯示干擾討論秩序、實質傷害與違法及重大危害與破壞根基三層分類的檢舉項目" width="720" height="1566" loading="lazy" decoding="async">
+<figcaption>檢舉貼文：對齊社群規範三層十五條，主貼文另有不記違規的「發錯主題版」。</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="qa" id="enforcement">
+<h2><a href="#enforcement">處置、禁言與申訴</a></h2>
+<p>確認違規一律先下架內容或重設檔案，再依<a href="/rules#tiers">社群規範處置標準與 12 個月累計階梯</a>執行警告、禁言（1、7、30、90、180 天）或永久停權。無惡意疏忽僅移除內容或收回重設帳號，不計入累計次數。多次禁言取較晚到期日，不疊加天數。所有處置都會移除帳號與原文後公開於<a href="/log">違規處置紀錄</a>（每頁 <strong>100 筆</strong>，可用 <code>?case=案件編號</code> 查單案，累計總筆數不含不記違規項目）。平台成長與依法調取統計公開於<a href="/open">公開數據</a>（每 <strong>5 分鐘</strong>更新）。</p>
+
+<h3>禁言期間能做與不能做</h3>
+<ul>
+<li><strong>不能做</strong>：發文、留言、編輯貼文或留言、按或收回愛心、上傳圖片、修改顯示名稱／自我介紹／大頭貼、提議開新社群，以及使用新換發護照作廢舊帳號改開新帳號。</li>
+<li><strong>仍可做</strong>：閱讀全部公開內容、訂閱與隱藏主題版、儲存與取消儲存、刪除自己的貼文或留言、封鎖與檢舉、調整通知設定與單篇靜音、管理通行密鑰／備用碼／登出其他裝置、完成平台要求的帳號名稱重設、提出申訴、匯出個人資料與刪除帳號。</li>
+</ul>
+
+<h3>帳號名稱遭收回與重設</h3>
+<p>帳號名稱違反規範或無心撞名時，由台社收回並永久保留，系統會暫時改配 <code>r_</code> 開頭加 8 碼隨機字元（共 10 字元）的暫時名稱，並於個人頁頂端、「帳號與安全」與「處置與申訴紀錄」顯示「重新設定帳號」入口。完成重設前暫停發言與互動。原本的通行密鑰、備用碼與登入狀態不受影響，尚未重設前仍可用原舊帳號名搭配備用碼登入。重設完成一次後再度鎖定。</p>
+
+<h3 id="appeal">14 天內提出申訴與永久停權狀態頁</h3>
+<ul>
+<li><strong>提出申訴</strong>：收到處置通知後 <strong>14 天</strong>內可針對該案件提出 <strong>1 次</strong>申訴（理由 <strong>1 到 1,000 字</strong>），申訴期間原處置照常執行。一般帳號於「設定 → 帳號與安全 → 處置與申訴紀錄」（顯示最近 <strong>50 筆</strong>）送出，結案後會收到站內處置通知。</li>
+<li><strong>永久停權狀態頁</strong>：遭永久停權會立即登出所有裝置，並對全站隱藏既有公開內容。停權後仍可用原本的通行密鑰或備用碼登入專屬「帳號停權狀態」頁（本次登入維持 <strong>1 小時</strong>且不消耗備用碼），查看處置原因、送出申訴、點「重新整理審核狀態」查看結果與匯出個人資料。</li>
+<li><strong>申訴成立與期滿清除</strong>：複核確認誤判會撤銷處置、恢復被移除內容與原本的個人檔案或帳號名稱、自 12 個月累計扣除（若另有其他有效禁言則保留其到期日），並在<a href="/log">違規處置紀錄</a>註記撤銷。遭下架內容原文，或永久停權帳號的公開資料與私人互動紀錄（愛心、儲存、訂閱、隱藏社群、封鎖、靜音與通知），滿 <strong>180 天</strong>且無進行中申訴或未到期存證時由系統自動清除。</li>
+</ul>
+</section>
+
+<section class="qa" id="data">
+<h2><a href="#data">資料匯出與刪除帳號</a></h2>
+
+<h3 id="export">匯出個人資料</h3>
+<p>在「設定 → 帳號與安全 → 匯出個人資料」分兩步操作：先點「製作個人資料匯出檔」，完成後點「儲存或分享匯出檔」（永久停權者於停權狀態頁點「製作個人資料匯出檔」與「儲存或分享個人資料」），檔名為 <code>台社-帳號-YYYYMMDD.json</code>，不需二次驗證。</p>
+<ul>
+<li><strong>匯出包含</strong>：匯出時間、帳號基本資料（帳號、顯示名稱、自我介紹、大頭貼檔名、身分分類標記、加入時間）、已訂閱與熱門頁隱藏的主題版、封鎖名單、未刪除且未遭下架的貼文與留言（含暫時隱藏審核中內容、附圖檔名、建立與編輯時間、愛心數、留言數），以及目前仍公開的私人儲存。</li>
+<li><strong>匯出不包含</strong>：通行密鑰與備用碼、通行密鑰裝置清單、護照加密代碼、按過的愛心清單、圖片實體檔案、公開編輯紀錄、已刪除或已下架內容、通知與偏好設定、單篇靜音、檢舉／處置／申訴紀錄與禁言狀態（查詢未納入自動匯出的紀錄見<a href="/privacy#rights">隱私政策第 6 條</a>）。</li>
+</ul>
+
+<h3 id="delete-account">永久刪除帳號與冷卻期</h3>
+<ul>
+<li><strong>確認流程</strong>：在「設定 → 帳號與安全 → 刪除帳號」手動輸入自己的 <code>@帳號</code> 並通過二次驗證後立即執行，沒有反悔期。永久停權帳號無法自行刪除。</li>
+<li><strong>立即清除與收回</strong>：帳號資料、大頭貼、通行密鑰、全部裝置登入狀態與推播登記、訂閱、熱門頁隱藏的主題版、單篇靜音、私人儲存、封鎖名單、站內通知與全部申訴紀錄（公開紀錄同步清除審核中狀態）會立刻刪除，你按過的所有愛心也會全部收回。已發表的公開貼文與留言依刪除規則留「已刪除」標示或直接消失。</li>
+<li><strong>保留與冷卻期</strong>：原 <code>@帳號</code> 永久保留不開放再註冊。已去識別化公開的<a href="/log">違規處置紀錄</a>持續保留。過去的檢舉紀錄與 <strong>180 天</strong>內的護照驗證嘗試紀錄會解除帳號關聯後留存。尚在存證期內的存證副本留至期滿清除。護照加密代碼於冷卻期滿後自動清除：一般刪帳冷卻 <strong>30 天</strong>，禁言期間刪帳改為「<strong>禁言期滿日＋30 天</strong>」（系統備份淘汰期限見<a href="/privacy#retention">隱私政策第 4 條</a>）。</li>
+</ul>
+</section>
+
+<section class="qa" id="specs">
+<h2><a href="#specs">全站數值與上限總表</a></h2>
+<p>以下彙整目前伺服器與 iOS App 實際執行的所有字數、數量、頻率與期限規格，方便快速查對。</p>
+
+<h3>帳號、驗證與安全</h3>
+<div class="table-wrap spec-table">
+<table>
+<thead>
+<tr>
+<th scope="col">項目</th>
+<th scope="col">規格與上限</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row">最低註冊年齡</th>
+<td data-label="規格與上限"><strong>13 歲</strong>（台北時間）</td>
+</tr>
+<tr>
+<th scope="row">帳號與個人檔案</th>
+<td data-label="規格與上限">帳號 <strong>3 到 20 字元</strong>（<code>a-z</code>、<code>0-9</code>、<code>_</code>）；顯示名稱 <strong>20 字</strong>；自我介紹 <strong>150 字</strong>、<strong>4 行</strong></td>
+</tr>
+<tr>
+<th scope="row">護照驗證有效時間</th>
+<td data-label="規格與上限">驗完後 <strong>15 分鐘</strong>內完成建帳或接手，最多試 <strong>20 次</strong>帳號名稱</td>
+</tr>
+<tr>
+<th scope="row">驗證與建帳頻率上限</th>
+<td data-label="規格與上限">每網路 24 小時驗證 <strong>30 次</strong>；每網路每小時建帳或接手 <strong>10 次</strong></td>
+</tr>
+<tr>
+<th scope="row">登入與二次驗證上限</th>
+<td data-label="規格與上限">登入每網路 5 分鐘 <strong>30 次</strong>；二次驗證每人 5 分鐘 <strong>20 次</strong>；通行密鑰驗證要求的有效時間 <strong>5 分鐘</strong></td>
+</tr>
+<tr>
+<th scope="row">登入、備用碼與裝置</th>
+<td data-label="規格與上限">登入效期 <strong>90 天</strong>（不延長）；備用碼 <strong>24 碼</strong>（剪貼簿 <strong>2 分鐘</strong>清除）；推播裝置上限 <strong>20 台</strong>；重設帳號名每小時 <strong>20 次</strong>；停權狀態頁登入效期 <strong>1 小時</strong></td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<h3>內容、互動與瀏覽</h3>
+<div class="table-wrap spec-table">
+<table>
+<thead>
+<tr>
+<th scope="col">項目</th>
+<th scope="col">規格與上限</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row">貼文與留言字數</th>
+<td data-label="規格與上限">標題 <strong>100 字</strong>；內文 <strong>10,000 字</strong>；留言 <strong>2,000 字</strong>；提議開版名稱 <strong>15 字</strong></td>
+</tr>
+<tr>
+<th scope="row">附圖與 @ 提到</th>
+<td data-label="規格與上限">貼文 <strong>9 張</strong>、留言 <strong>1 張</strong>；<code>@提到</code> 每則 <strong>5 個</strong>、即時搜尋 <strong>8 筆</strong></td>
+</tr>
+<tr>
+<th scope="row">發文與留言頻率</th>
+<td data-label="規格與上限">發文 24 小時 <strong>5 篇</strong>、同版每小時 <strong>2 篇</strong>、間隔 <strong>60 秒</strong>；留言 24 小時 <strong>100 則</strong>、每分鐘 <strong>5 則</strong></td>
+</tr>
+<tr>
+<th scope="row">編輯與愛心頻率</th>
+<td data-label="規格與上限">編輯每小時 <strong>20 次</strong>、每則最多 <strong>50 筆</strong>紀錄、寬限期 <strong>5 分鐘</strong>；愛心每分鐘 <strong>30 次</strong>（含收回）</td>
+</tr>
+<tr>
+<th scope="row">列表與讀取限速</th>
+<td data-label="規格與上限">每頁 <strong>30 則</strong>；已登入查看個人頁、<code>@</code> 搜尋與匯出合計每小時 <strong>300 次</strong>；訪客個人頁每網路每小時 <strong>60 次</strong>、一般讀取每分鐘 <strong>120 次</strong>、圖片讀取每分鐘 <strong>600 次</strong></td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<h3>圖片處理與掃描</h3>
+<div class="table-wrap spec-table">
+<table>
+<thead>
+<tr>
+<th scope="col">項目</th>
+<th scope="col">規格與上限</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row">上傳額度與檔體上限</th>
+<td data-label="規格與上限">24 小時 <strong>30 張</strong>（含大頭貼）；伺服器收檔上限 <strong>4 MB</strong>、僅接受靜態 JPEG／PNG（App 會先縮圖轉成 JPEG）</td>
+</tr>
+<tr>
+<th scope="row">縮圖與尺寸上限</th>
+<td data-label="規格與上限">App 縮至長邊 <strong>1600 像素</strong>（JPEG 品質 0.82）、大頭貼 <strong>512 × 512</strong>；伺服器上限寬 <strong>1600</strong>、高 <strong>4096</strong>、<strong>800 萬像素</strong></td>
+</tr>
+<tr>
+<th scope="row">連結與草稿圖清除</th>
+<td data-label="規格與上限">圖片簽名連結效期 <strong>5 分鐘</strong>；已上傳未發布的草稿圖滿 <strong>24 小時</strong>自動清除</td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<h3>通知、治理與公開頁</h3>
+<div class="table-wrap spec-table">
+<table>
+<thead>
+<tr>
+<th scope="col">項目</th>
+<th scope="col">規格與上限</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row">站內通知</th>
+<td data-label="規格與上限">一般通知保留 <strong>90 天</strong>、最多 <strong>200 則</strong>；回覆合併窗口 <strong>10 分鐘</strong>；愛心里程碑 <strong>1／5／10／25／50／100／250／500／1,000</strong></td>
+</tr>
+<tr>
+<th scope="row">檢舉與申訴</th>
+<td data-label="規格與上限">檢舉 24 小時 <strong>20 次</strong>、說明 <strong>200 字</strong>、標準 <strong>24 小時</strong>內人工檢視；五類重大安全檢舉達 <strong>3 人</strong>自動暫時隱藏審核；申訴期限 <strong>14 天</strong>、每案 <strong>1 次</strong>、<strong>1 到 1,000 字</strong>；App 處置紀錄顯示最近 <strong>50 筆</strong></td>
+</tr>
+<tr>
+<th scope="row">存證、IP、冷卻與累計</th>
+<td data-label="規格與上限">公開寫入／傳圖連線 IP 保留 <strong>7 天</strong>（閱讀與按愛心不記錄）；凍結存證 <strong>180 天</strong>；刪帳冷卻 <strong>30 天</strong>（禁言中為期滿日＋<strong>30 天</strong>）；違規往前推算累計 <strong>12 個月</strong>（365 天）</td>
+</tr>
+<tr>
+<th scope="row">透明公開頁</th>
+<td data-label="規格與上限"><a href="/log">違規處置紀錄</a>每頁 <strong>100 筆</strong>；<a href="/open">公開數據</a>每 <strong>5 分鐘</strong>更新，呈現近 <strong>30 天</strong>趨勢與近 <strong>24 個月</strong>調取統計</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+</main>
+</div>
+{{end}}

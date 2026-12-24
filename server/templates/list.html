@@ -1,0 +1,28 @@
+{{define "main"}}
+<div class="head">
+<h1 class="head-title">{{if .Here}}{{template "board-icon" .BoardSlug}}{{else}}<svg class="board-icon flame-icon" aria-hidden="true"><use href="#flame-fill"/></svg>{{end}}<span>{{if .Title}}{{.Title}}{{else}}熱門{{end}}</span></h1>
+{{with .Description}}<p class="desc">{{.}}</p>{{end}}
+</div>
+<nav class="bar" aria-label="排序與時間範圍">
+<div class="tabs">
+{{if .Here}}<a href="{{.BasePath}}?sort=latest"{{if eq .Sort "latest"}} aria-current="true"{{end}}>最新</a>{{end}}
+<a href="{{.BasePath}}?sort=likes&amp;window={{if .Window}}{{.Window}}{{else if .Here}}7d{{else}}24h{{end}}"{{if eq .Sort "likes"}} aria-current="true"{{end}}>最多愛心</a>
+<a href="{{.BasePath}}?sort=discussed&amp;window={{if .Window}}{{.Window}}{{else if .Here}}7d{{else}}24h{{end}}"{{if eq .Sort "discussed"}} aria-current="true"{{end}}>最多人討論</a>
+</div>
+{{if ne .Sort "latest"}}
+<button type="button" class="nav-more-btn range-btn" popovertarget="range-menu" aria-label="時間範圍：{{template "window" .Window}}">{{template "window" .Window}}<svg class="caret" aria-hidden="true"><use href="#chevron-down"/></svg></button>
+<div id="range-menu" class="nav-menu range-menu" popover>
+<a href="{{.BasePath}}?sort={{.Sort}}&amp;window=24h"{{if eq .Window "24h"}} aria-current="true"{{end}}>{{template "window" "24h"}}</a>
+<a href="{{.BasePath}}?sort={{.Sort}}&amp;window=7d"{{if eq .Window "7d"}} aria-current="true"{{end}}>{{template "window" "7d"}}</a>
+<a href="{{.BasePath}}?sort={{.Sort}}&amp;window=30d"{{if eq .Window "30d"}} aria-current="true"{{end}}>{{template "window" "30d"}}</a>
+{{if .Here}}<a href="{{.BasePath}}?sort={{.Sort}}&amp;window=all"{{if eq .Window "all"}} aria-current="true"{{end}}>{{template "window" "all"}}</a>{{end}}
+</div>
+{{end}}
+</nav>
+{{range .Posts}}{{template "row" (row $ .)}}{{else}}<p class="empty"><svg aria-hidden="true"><use href="#bubble"/></svg>{{.Empty}}</p>{{end}}
+{{if and .FirstPage (eq .Next "") (lt (len .Posts) 10) (eq .BasePath "/hot") (eq .Window "24h")}}<a class="more" href="/hot?sort={{.Sort}}&amp;window=7d">查看近 7 天</a>
+{{else if and .FirstPage (eq .Next "") (lt (len .Posts) 10) .Here (ne .Sort "latest") (ne .Window "all")}}<a class="more" href="{{.BasePath}}?sort={{.Sort}}&amp;window=all">查看全部時間</a>
+{{else}}{{template "more" .}}{{end}}
+{{end}}
+
+{{define "window"}}{{if eq . "24h"}}近 24 小時{{else if eq . "7d"}}近 7 天{{else if eq . "30d"}}近 30 天{{else}}全部{{end}}{{end}}

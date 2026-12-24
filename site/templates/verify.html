@@ -1,0 +1,159 @@
+{{define "main"}}
+{{template "topbar" .}}
+
+<main>
+<div class="page-head">
+<h1>驗證台灣人</h1>
+</div>
+
+<div class="tldr">
+<p>台社在註冊時要求感應中華民國護照晶片、驗證台灣人身分。護照是台灣目前唯一同時做到<mark>「手機直接感應驗真偽」</mark>而且<mark>「大量流通」</mark>的證件。</p>
+</div>
+
+<section class="qa" id="why-taiwan">
+<h2><a href="#why-taiwan">「零成本開新帳號」是網路社群失去信任的源頭</a></h2>
+<p>在多數網路社群裡，只要換個免費信箱或人頭門號，幾十秒就能重開帳號，也能一個人開出成百上千個帳號。當帳號成了<mark>不用承擔責任的耗材</mark>，社群會同時出現兩個問題：</p>
+<ul>
+<li><strong>處罰失去效力</strong>：釣魚、詐騙與騷擾帳號被停權後，幾十秒就能換個身分回來，封鎖永遠追不上重開。</li>
+<li><strong>討論與排序失真</strong>：少數人操控海量帳號就能互按愛心、洗留言、推業配或帶風向，讓熱門排序不再代表真實民意。</li>
+</ul>
+<p>AI 更讓製造逼真留言與互動的成本趨近於零，少數人就能模擬出成千上萬個「真人」，只靠肉眼與事後審核已經分不清真假。</p>
+<p>唯有把門檻設在註冊入口，做到<mark>一個人只能建立一個帳號</mark>，大規模造假的商業模式才會失效。</p>
+</section>
+
+<section class="qa" id="why-passport">
+<h2><a href="#why-passport">為什麼不用手機門號、身分證或其他證件？</a></h2>
+<p>在台灣常見的驗證方式裡，只有中華民國護照晶片能同時守住防偽、隱私與操作便利，其他選項都在這些條件上存在硬傷：</p>
+
+<svg class="sr-defs" aria-hidden="true" focusable="false">
+<symbol id="m-ok" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5" fill="none" stroke="currentColor" stroke-width="2.1"/></symbol>
+<symbol id="m-warn" viewBox="0 0 20 20"><path d="M10 3.4 17 15.8H3Z" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"/></symbol>
+<symbol id="m-no" viewBox="0 0 20 20"><path d="M5 5l10 10M15 5 5 15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></symbol>
+</svg>
+
+<p class="matrix-legend" aria-hidden="true">
+<span><svg class="st st-ok"><use href="#m-ok"/></svg>符合</span>
+<span><svg class="st st-warn"><use href="#m-warn"/></svg>有門檻或限制</span>
+<span><svg class="st st-no"><use href="#m-no"/></svg>無法通過</span>
+</p>
+
+<div class="table-wrap matrix">
+<table>
+<thead>
+<tr>
+<th scope="col">驗證方式</th>
+<th scope="col" class="col-m">普及</th>
+<th scope="col" class="col-m">防偽</th>
+<th scope="col" class="col-m">隱私</th>
+<th scope="col" class="col-m">便利</th>
+<th scope="col">關鍵說明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row">手機門號或信箱</th>
+<td class="col-m" data-label="普及"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">符合</span></td>
+<td class="col-m" data-label="防偽"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">無法通過</span></td>
+<td class="col-m" data-label="隱私"><svg class="st st-warn" aria-hidden="true"><use href="#m-warn"/></svg><span class="sr-only">有門檻或限制</span></td>
+<td class="col-m" data-label="便利"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">符合</span></td>
+<td>預付卡、人頭門號與免費信箱都能低成本大量取得，擋不住批量假帳號，也必須交出門號或信箱。</td>
+</tr>
+<tr>
+<th scope="row">拍身分證或駕照</th>
+<td class="col-m" data-label="普及"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">符合</span></td>
+<td class="col-m" data-label="防偽"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">無法通過</span></td>
+<td class="col-m" data-label="隱私"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">無法通過</span></td>
+<td class="col-m" data-label="便利"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">符合</span></td>
+<td>照片用修圖或 AI 就能做假，要求上傳整張證件影像也會大幅拉高個資外洩風險。</td>
+</tr>
+<tr>
+<th scope="row">健保卡</th>
+<td class="col-m" data-label="普及"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">符合</span></td>
+<td class="col-m" data-label="防偽"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">無法通過</span></td>
+<td class="col-m" data-label="隱私"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">符合</span></td>
+<td class="col-m" data-label="便利"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">無法通過</span></td>
+<td>卡片安全金鑰未對外公開，第三方無法驗證晶片真偽，而且手機無法感應，必須另接實體讀卡機。</td>
+</tr>
+<tr>
+<th scope="row">自然人憑證</th>
+<td class="col-m" data-label="普及"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">無法通過</span></td>
+<td class="col-m" data-label="防偽"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">無法通過</span></td>
+<td class="col-m" data-label="隱私"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">符合</span></td>
+<td class="col-m" data-label="便利"><svg class="st st-warn" aria-hidden="true"><use href="#m-warn"/></svg><span class="sr-only">有門檻或限制</span></td>
+<td>全台僅約 347 萬張（約 15%），讀卡簽章需要中華電信未公開金鑰，第三方無法驗證本人持卡，多數舊卡也須另接讀卡機。</td>
+</tr>
+<tr>
+<th scope="row">數位憑證皮夾與 TW FidO</th>
+<td class="col-m" data-label="普及"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">無法通過</span></td>
+<td class="col-m" data-label="防偽"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">符合</span></td>
+<td class="col-m" data-label="隱私"><svg class="st st-warn" aria-hidden="true"><use href="#m-warn"/></svg><span class="sr-only">有門檻或限制</span></td>
+<td class="col-m" data-label="便利"><svg class="st st-warn" aria-hidden="true"><use href="#m-warn"/></svg><span class="sr-only">有門檻或限制</span></td>
+<td>涵蓋率僅約 0.5% 至 3%，必須另外下載政府 App 才能驗證，政府端也會留下驗證紀錄。</td>
+</tr>
+<tr>
+<th scope="row">電信認證（Mobile ID）</th>
+<td class="col-m" data-label="普及"><svg class="st st-warn" aria-hidden="true"><use href="#m-warn"/></svg><span class="sr-only">有門檻或限制</span></td>
+<td class="col-m" data-label="防偽"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">符合</span></td>
+<td class="col-m" data-label="隱私"><svg class="st st-no" aria-hidden="true"><use href="#m-no"/></svg><span class="sr-only">無法通過</span></td>
+<td class="col-m" data-label="便利"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">符合</span></td>
+<td>每次驗證都會讓電信商與認證機構知道是誰在註冊台社，而且僅限月租門號用戶。</td>
+</tr>
+<tr class="highlight">
+<th scope="row">中華民國護照晶片</th>
+<td class="col-m" data-label="普及"><svg class="st st-warn" aria-hidden="true"><use href="#m-warn"/></svg><span class="sr-only">有門檻或限制</span></td>
+<td class="col-m" data-label="防偽"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">符合</span></td>
+<td class="col-m" data-label="隱私"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">符合</span></td>
+<td class="col-m" data-label="便利"><svg class="st st-ok" aria-hidden="true"><use href="#m-ok"/></svg><span class="sr-only">符合</span></td>
+<td>手機貼一下，不必連線外交部就能驗證防偽簽章，不用拍照也不經過第三方機構，目前普及度約 1,400 萬本（約六成）。</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="note">上表覆蓋人數與系統限制更新於 2026 年 11 月。</p>
+</section>
+
+<section class="qa" id="privacy">
+<h2><a href="#privacy">護照驗證到底做了什麼？</a></h2>
+
+<h3>第一步：輸入三項資料，解開晶片保護鎖</h3>
+<p>手動輸入護照號碼、出生日期與效期，用來解開晶片的防偷讀保護鎖，全程不會拍下任何證件影像。</p>
+
+<h3>第二步：感應晶片，核對外交部簽章</h3>
+<p>感應晶片時，只讀取資料頁最下方兩行文字與外交部數位簽章，<mark>不會讀取晶片裡的照片</mark>。伺服器接著核對外交部公開的公鑰憑證，確認護照真實有效、由外交部核發且內容未被改動。</p>
+
+<h3>第三步：轉成加密代碼，當場刪除原始資料</h3>
+<p>驗章通過後，伺服器把證件號碼加上獨立金鑰，轉成一組專屬的加密代碼存進資料庫，只用來確認這本護照沒有重複註冊。</p>
+
+<p class="note">想看三道驗章步驟、晶片保護鎖原理，或親自核對外交部公鑰指紋，請見<a href="/verify/details">護照驗證完整技術說明</a>。</p>
+</section>
+
+<section class="qa" id="risks">
+<h2><a href="#risks">常見問題</a></h2>
+
+<h3>台社會留下我的護照資料嗎？</h3>
+<p><mark>台社不會儲存你的姓名、照片或證件號碼</mark>，只保留加密代碼與護照效期日期，用來防止重複註冊與辨識新舊護照。這組代碼的法律定性、保存與刪除規則見<a href="/privacy#passport">隱私政策</a>。</p>
+
+<h3>發言會被認出來嗎？這是實名制嗎？</h3>
+<p><strong>不是實名制，發言不會公開你的真實身分。</strong>你在台社使用自己取的帳號與顯示名稱互動，不需要公開真實姓名。</p>
+
+<h3>護照過期或換發新護照怎麼辦？</h3>
+<p><strong>不會影響原本的帳號。</strong><mark>護照只在建立帳號時驗證一次，之後日常登入都用不到護照</mark>。換發新護照也不會多出第二個帳號名額。</p>
+
+<h3>換手機或忘記通行密鑰，可以用護照重新登入嗎？</h3>
+<p><strong>不能用當初註冊那本護照重新登入，避免護照晶片若遭複製被拿來奪帳。</strong>日常換機請用通行密鑰同步或一次性備用碼登入（詳見<a href="/guide#login">使用說明</a>）。若兩者都遺失，必須使用效期更新的新換發護照覆蓋舊本，並可選擇接手原本的帳號，或作廢舊帳號改開新帳號。</p>
+
+<h3>有人能憑空偽造護照晶片來註冊嗎？</h3>
+<p><strong>不行，偽造資料過不了外交部數位簽章。</strong>每本中華民國護照晶片裡都有只有外交部能簽出的數位簽章，改動任何一個字或填入別人的身分證字號，驗章都會立刻失敗。</p>
+
+<h3>護照驗證能保證零假帳號嗎？</h3>
+<p><strong>不能。</strong>這套機制的作用是<mark>讓每一個帳號背後都要有一本真護照</mark>，把大規模造假的成本拉高到無法成立。技術上擋不住零星個案的情況有兩種：</p>
+<ul>
+<li><strong>私下買賣、出租或轉讓帳號</strong>：系統擋不住本人建立帳號後交給別人使用。但查證屬實初犯即永久停權且該護照無法再建立新帳號（見<a href="/rules#account-abuse">社群規範規則 15</a>），加上沒有推薦演算法放大流量且每帳號有<a href="/guide#post">發文與互動上限</a>，大量收購真護照的成本遠高於收益。</li>
+<li><strong>護照晶片遭複製，被搶先建立帳號</strong>：台灣現行護照晶片沒有硬體防複製，若護照曾交給他人並取得資料頁三項資料，對方可能複製晶片搶先註冊。只要本人已經先註冊，副本開不了新帳號也無法登入，只會被擋下並通知你。若在註冊前就被搶先佔位，使用效期更新的新換發護照即可覆蓋作廢舊帳號改開新帳號（詳見<a href="/guide#login">使用說明</a>）。</li>
+</ul>
+
+<h3>沒有護照的人怎麼辦？</h3>
+<p><strong>目前只能免註冊<a href="/hot">瀏覽全站所有討論</a>，無法建立帳號或參與互動。</strong>為了同時守住防偽與隱私，在台灣推出更普及、手機可直接驗證且不經過第三方的數位證件前，暫時無法開放其他註冊入口。</p>
+</section>
+</main>
+{{end}}

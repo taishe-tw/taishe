@@ -1,0 +1,102 @@
+{
+  "fill": "none",
+  "groups": [
+    {
+      "name": "字標",
+      "layers": [
+        {
+          "name": "台社",
+          "image-name": "wordmark.svg",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.90980,0.41569,0.39216,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "translucency": {
+        "enabled": false,
+        "value": 0.4
+      },
+      "opacity-specializations": [
+        {
+          "value": 0.7
+        },
+        {
+          "appearance": "tinted",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "name": "字標，覆蓋",
+      "layers": [
+        {
+          "name": "台社",
+          "image-name": "wordmark.svg",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.90980,0.41569,0.39216,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "translucency": {
+        "enabled": false,
+        "value": 0.4
+      },
+      "blend-mode": "overlay",
+      "hidden-specializations": [
+        {
+          "value": false
+        },
+        {
+          "appearance": "tinted",
+          "value": true
+        }
+      ]
+    },
+    {
+      "name": "天空",
+      "layers": [
+        {
+          "name": "天空",
+          "glass": false,
+          "image-name": "sky-day.png"
+        }
+      ],
+      "hidden-specializations": [
+        {
+          "value": false
+        },
+        {
+          "appearance": "tinted",
+          "value": true
+        }
+      ]
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "iOS"
+    ]
+  }
+}

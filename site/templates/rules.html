@@ -1,0 +1,305 @@
+{{define "main"}}
+{{template "topbar" .}}
+
+<main class="rules-page">
+<div class="page-head">
+<div class="page-title-row">
+<h1>社群規範</h1>
+<a class="chip version-chip" href="#versions" aria-label="版本 v1.0，2027 年 1 月 1 日生效，前往版本紀錄">v1.0</a>
+</div>
+<p class="lead">本規範為<a href="/terms">服務條款</a>的一部分，適用全站貼文、留言與個人檔案，資料與存證見<a href="/privacy">隱私政策</a>。</p>
+</div>
+
+<div class="tldr">
+<p>真人在現實公共空間裡應該遵守的底線，在網路上沒有不同。</p>
+</div>
+
+<section class="rule" id="spam">
+<div class="rule-head">
+<h2><a href="#spam">1. 禁止洗版、惡意離題與濫用檢舉</a></h2>
+<a class="chip" href="#tiers">初犯警告起跳</a>
+</div>
+<ul class="forbid">
+<li>反覆重貼相同內容或廣告刷版</li>
+<li>在不相干的主題版或他人留言區硬蹭推銷</li>
+<li>刻意張貼無關內容干擾討論，或大量張貼沒有個人想法的 AI 灌水內容</li>
+<li>反覆提出不實檢舉，藉機干擾或報復他人</li>
+</ul>
+<p class="rule-safe"><strong>不算違規</strong>：單純不小心發錯主題版，只移除貼文並於公開紀錄註明，不計入違規次數。</p>
+</section>
+
+<section class="rule" id="copyright">
+<div class="rule-head">
+<h2><a href="#copyright">2. 禁止侵害著作權與散布盜版</a></h2>
+<a class="chip" href="#tiers">初犯警告起跳</a>
+</div>
+<p>未經授權，禁止全文搬運他人文章、付費內容或大量搬運圖片與創作，也禁止散布、索取或提供盜版影音、軟體與電子書。</p>
+<p>依《著作權法》，經正式侵權通知移除且未撤銷累計滿三次，<mark>台社依法終止服務，不適用 12 個月歸零</mark>（程序見<a href="/terms#copyright">服務條款第 7 條</a>）。</p>
+<p class="rule-safe"><strong>不算違規</strong>：為了評論、報導、研究或討論，在合理範圍內節錄已公開內容並註明出處。</p>
+</section>
+
+<section class="rule" id="attack">
+<div class="rule-head">
+<h2><a href="#attack">3. 禁止人身攻擊</a></h2>
+<a class="chip" href="#tiers">初犯警告起跳</a>
+</div>
+<p>禁止無關事情討論，<mark>故意辱罵、詛咒特定個人或家屬，或針對外貌與身心特徵惡意羞辱</mark>，超出一般人可合理忍受的範圍。</p>
+<p class="rule-safe"><strong>不算違規</strong>：吵架語氣衝、講話不好聽，或對政策、店家服務、公眾人物公開言行等可受公評之事提出嚴厲批評。</p>
+</section>
+
+<section class="rule" id="harassment">
+<div class="rule-head">
+<h2><a href="#harassment">4. 禁止騷擾與號召圍攻</a></h2>
+<a class="chip chip-mute" href="#tiers">初犯禁言 30 天起跳</a>
+</div>
+<p>禁止違反對方意願<mark>跨篇尾隨糾纏、持續謾罵，或發表性暗示與性羞辱</mark>等冒犯言行，也禁止號召或組織他人對特定對象（包含檢舉人）洗版、出征或圍攻。</p>
+</section>
+
+<section class="rule" id="privacy">
+<div class="rule-head">
+<h2><a href="#privacy">5. 禁止肉搜個資與揭露被害人身分</a></h2>
+<a class="chip chip-mute" href="#tiers">初犯禁言 30 天起跳</a>
+</div>
+<p>未經當事人同意，禁止起底或公開一般人的真實姓名、聯絡方式、工作地點、私人社群帳號等非公開身分，或公開任何人的私人住址與非公眾人物家屬資訊。性侵害、性騷擾與兒少案件被害人足以識別身分的資訊一律禁止揭露。<mark>就算出發點是消費避雷、揭發爭議或公審，同樣不得公開</mark>。蓄意公開私人住址或家屬資料危及人身安全，得直接永久停權。</p>
+<p class="rule-safe"><strong>不記違規</strong>：截圖時不慎漏碼路人資訊，只移除內容不記違規。</p>
+</section>
+
+<section class="rule" id="impersonation">
+<div class="rule-head">
+<h2><a href="#impersonation">6. 禁止假冒他人</a></h2>
+<a class="chip chip-mute" href="#tiers">初犯禁言 30 天起跳</a>
+</div>
+<p>未經授權，禁止使用特定個人、店家、團體、機關或台社官方的名義與特徵，<mark>讓一般人誤以為你是對方</mark>，也禁止以變造截圖、合成聲音或 AI 換臉偽造他人言行。</p>
+<p class="rule-safe"><strong>不算違規</strong>：單純撞名或明顯梗圖大頭貼不會讓人誤認，不算假冒。<code>@帳號</code> 無心撞名或過度近似時，只收回並開放重設一次，不記違規。</p>
+</section>
+
+<section class="rule" id="manipulation">
+<div class="rule-head">
+<h2><a href="#manipulation">7. 禁止隱匿業配與操弄互動</a></h2>
+<a class="chip chip-mute" href="#tiers">初犯禁言 30 天起跳</a>
+</div>
+<p>禁止收費或受託假裝一般消費者業配推薦，也禁止用抽獎、現金、折價券等條件利誘他人按愛心或留言操弄排序。<mark>分享自己的作品、商店或服務，必須誠實表明關係</mark>。</p>
+<p class="rule-safe"><strong>不算違規</strong>：符合主題版定位並清楚表明關係的自我介紹。單純分享自己作品卻疏忽未標明身分，只移除貼文不記違規。</p>
+</section>
+
+<section class="rule" id="unlawful-trade">
+<div class="rule-head">
+<h2><a href="#unlawful-trade">8. 禁止黃牛票、博弈導流與違法募款</a></h2>
+<a class="chip chip-mute" href="#tiers">初犯禁言 30 天起跳</a>
+</div>
+<p>禁止加價轉售藝文或交通黃牛票、販售搶票外掛、替線上博弈或非法賭博網站導流，以及以個人或未立案團體名義發起公開公益募款。</p>
+<p class="rule-safe"><strong>不算違規</strong>：原價讓票，或依法立案公益團體公告合法募款資訊。無詐騙意圖、因不諳法規發起的個人募款，只移除貼文不記違規。</p>
+</section>
+
+<section class="rule" id="explicit">
+<div class="rule-head">
+<h2><a href="#explicit">9. 禁止色情、裸露與真實血腥</a></h2>
+<a class="chip chip-mute" href="#tiers">初犯禁言 30 天起跳</a>
+</div>
+<ul class="forbid">
+<li>露骨色情或裸露內容（包含真人、繪製與 AI 生成影像），或招攬性服務</li>
+<li>真實血腥、嚴重傷亡或殘忍暴力的影像畫面</li>
+<li>虐待、惡意傷害或違法宰殺動物的影像內容</li>
+</ul>
+<p class="rule-safe">全站不分版面維持一致公開尺度，上傳的圖片與大頭貼會經<a href="/terms#media-scan">即時自動掃描</a>，不合尺度直接拒收。</p>
+</section>
+
+<section class="rule" id="intimate-media">
+<div class="rule-head">
+<h2><a href="#intimate-media">10. 禁止未經同意的私密影像</a></h2>
+<a class="chip chip-ban" href="#tiers">初犯永久停權</a>
+</div>
+<p>未經當事人同意，禁止張貼、轉傳、外流、索取或威脅公開任何私密與性影像，包含偷拍、<mark>外流原本合意拍攝的內容，以及 AI 換臉合成影像</mark>。</p>
+</section>
+
+<section class="rule" id="csae">
+<div class="rule-head">
+<h2><a href="#csae">11. 禁止兒少性剝削與不當接觸</a></h2>
+<a class="chip chip-ban" href="#tiers">初犯永久停權</a>
+</div>
+<p>禁止張貼、散布或索取任何涉及未滿 18 歲者的性影像（<mark>包含真實、繪製與 AI 生成</mark>），也禁止對未成年人進行性暗示、誘拐、搭訕約見或任何性剝削與不當接觸。</p>
+</section>
+
+<section class="rule" id="violence">
+<div class="rule-head">
+<h2><a href="#violence">12. 禁止暴力威脅與煽動犯罪</a></h2>
+<a class="chip chip-ban" href="#tiers">初犯永久停權</a>
+</div>
+<p>禁止對特定個人或公眾提出加害生命、身體、自由或財產的<mark>具體暴力威脅</mark>，也禁止鼓吹煽動暴力、宣傳恐怖主義，或教導具體的犯罪方法與工具來源。</p>
+</section>
+
+<section class="rule" id="self-harm">
+<div class="rule-head">
+<h2><a href="#self-harm">13. 禁止鼓勵或描述自殺自殘</a></h2>
+<a class="chip chip-ban" href="#tiers">初犯永久停權</a>
+</div>
+<p>禁止鼓勵、教唆、勸誘或教導他人自殺與自殘。依《自殺防治法》，<mark>不得詳述具體方法、提供致命工具取得情報</mark>，或張貼誘導自殺的圖文影音。</p>
+<p class="rule-safe"><strong>不記違規</strong>：情緒低落抒發或求助時不慎詳述自傷方式，只依法移除並提供協助資源（衛福部 24 小時免費安心專線 <strong>1925</strong>），不予處罰。</p>
+</section>
+
+<section class="rule" id="illegal">
+<div class="rule-head">
+<h2><a href="#illegal">14. 禁止詐騙、惡意程式與違法管制商品</a></h2>
+<a class="chip chip-ban" href="#tiers">初犯永久停權</a>
+</div>
+<p>禁止張貼詐騙訊息、徵求人頭帳戶、釣魚網站與惡意程式連結，也禁止販售、仲介或徵求毒品、槍砲、管制藥品、未核准醫材、違法菸酒等違法物品與管制商品。</p>
+<p class="rule-safe"><strong>不記違規</strong>：分享防詐提醒時誤貼可點擊的釣魚或惡意連結，只移除內容不記違規。</p>
+</section>
+
+<section class="rule" id="account-abuse">
+<div class="rule-head">
+<h2><a href="#account-abuse">15. 禁止帳號交易、多開分身與規避停權</a></h2>
+<a class="chip chip-ban" href="#tiers">初犯永久停權</a>
+</div>
+<ul class="forbid">
+<li>買賣、出租或轉讓帳號</li>
+<li>一人持有或操控多個帳號（包含借用他人證件多辦分身）</li>
+<li>在永久停權期間，使用他人帳號或重辦帳號規避處置</li>
+</ul>
+<p class="rule-safe">違規處置會先落在該帳號上。若遭他人盜用，可在申訴時說明並配合查核，屬實即撤銷，法律責任依法由實際行為人承擔（驗證機制見<a href="/verify">驗證台灣人</a>，禁止干擾系統與爬蟲見<a href="/terms#no-abuse-system">服務條款第 4 條</a>）。</p>
+</section>
+
+<section class="qa enforce" id="enforcement">
+<h2><a href="#enforcement">規則怎麼執行</a></h2>
+<p>所有正式處置一律由人工依本規範審核，<mark>絕不因檢舉或封鎖人數多就自動永久移除內容或停權帳號</mark>。未註冊者也能寄信至 <a href="mailto:contact@taishe.tw">contact@taishe.tw</a> 通報。</p>
+
+<ol class="exec-flow" aria-label="檢舉、審核、處置與申訴流程">
+<li id="step-report">
+<div class="exec-step-head">
+<span class="exec-step-num" aria-hidden="true">01</span>
+<h3 class="exec-step-title">收到檢舉與即時保護</h3>
+</div>
+<div class="exec-step-body">
+<ul class="exec-details">
+<li><strong>留存證據與優先告警</strong>：送出違規檢舉當下先留存原文、編輯紀錄與附圖（判定未違規立即解除，「發錯主題版」不存證）。涉及重大安全與違法檢舉（規則 5、10–14）時，系統即時告警並留存調查所需紀錄，明細見<a href="/privacy#ret-holds">隱私政策第 4 條</a>。</li>
+<li><strong>權利爭議與機關通知</strong>：未違反規範但涉名譽、隱私或肖像爭議，或法院、檢察官與主管機關依法通知，同樣來信立案並先留存證據，程序見<a href="/terms#legal-requests">服務條款第 8 條</a>。</li>
+</ul>
+<p class="exec-guard"><strong>3 人緊急暫時隱藏</strong>：涉及兒少、私密影像、暴力威脅、自殺自殘或肉搜個資（規則 5、10–13），若達 <strong>3 位</strong>獨立已驗證帳號檢舉同一則貼文或留言，系統會先暫時隱藏並通知作者，交由人工優先覆核。暫時隱藏不計入違規次數，確認無違規立刻恢復公開，且不再觸發自動隱藏。</p>
+</div>
+</li>
+
+<li id="principles">
+<div class="exec-step-head">
+<span class="exec-step-num" aria-hidden="true">02</span>
+<h3 class="exec-step-title">24 小時內人工審核與判定</h3>
+</div>
+<div class="exec-step-body">
+<p>檢舉以 <strong>24 小時</strong>內人工檢視為標準，重大安全、詐騙與違法商品（規則 5、10–14）及主管機關依法通知優先處理。審核依下列原則判定：</p>
+<ul class="exec-details">
+<li><strong>規避方式同樣違規</strong>：截圖重貼已移除的違規內容，或用暗號、關鍵字與外部連結引導取得，同樣依各條處置。</li>
+<li><strong>正常討論不算違規</strong>：轉述新聞報導、討論公共議題、評論可受公評之事，以及分享醫療衛教或心理求助資源，都不算違規。</li>
+<li><strong>無惡意疏忽不記違規</strong>：各條註明的無惡意誤觸、發錯主題版或情緒求助例外，只移除內容或開放重設帳號一次，不計入 12 個月累計。</li>
+<li id="disputes"><strong>名譽等權利爭議</strong>：不先假定違規，先請發文者說明，視情節暫時隱藏審核（原則上限 <strong>14 天</strong>）或於內容加註中立異議說明，這兩項不計入違規次數。若有相當理由認定確實不法侵害，才進入下一步正式移除。</li>
+</ul>
+</div>
+</li>
+
+<li id="step-action">
+<div class="exec-step-head">
+<span class="exec-step-num" aria-hidden="true">03</span>
+<h3 class="exec-step-title">確認違規後的處置與公開</h3>
+</div>
+<div class="exec-step-body">
+<p>確認違規（或名譽爭議認定確實不法侵害）後，會透過站內通知告知條款與理由，並去識別化公開於<a href="/log">違規處置紀錄</a>，同時執行以下處置：</p>
+
+<h4 class="exec-sub" id="takedown">內容移除與檔案處理</h4>
+<ul class="exec-details">
+<li><strong>違規貼文與留言</strong>：隱藏原文與附圖，只留移除標示、違規條款與案件編號並鎖定回覆，底下他人的無違規留言不會連坐刪除。原文同步封存至存證期滿，申訴成立即可完整恢復。</li>
+<li><strong>個人檔案與 <code>@帳號</code></strong>：顯示名稱、自我介紹或大頭貼違規時清空重設。<code>@帳號</code> 違反任一條規範或無心撞名時，由台社收回並永久保留不開放再註冊，並在 App 內開放本人重新設定一次。原本的登入狀態不受影響，完成重設前暫停發文與互動。</li>
+</ul>
+
+<h4 class="exec-sub" id="tiers">帳號處置與 12 個月累計</h4>
+<p>只累計最近 <strong>12 個月</strong>內的有效違規紀錄，超過 12 個月的舊紀錄不再計入。同一事件同時違反多條規範時，依較重條款計算一次。</p>
+
+<figure class="ladder-card" aria-labelledby="ladder-title">
+<div class="ladder-plot">
+<div class="ladder-head">
+<p class="ladder-title" id="ladder-title">最近 12 個月內累犯階梯</p>
+<p class="ladder-sub">12 個月內每增一次有效違規進一階</p>
+</div>
+<svg class="ladder-line" viewBox="0 0 12 15" preserveAspectRatio="none" aria-hidden="true">
+<g>
+<path class="ladder-area" d="M0 11h2V9h2V7h2v12H0z"/>
+<path class="ladder-area-jump" d="M6 5h2V3h2V1h2v18H6z"/>
+<path class="ladder-gap" d="M2 11v8M4 9v10M8 3v16M10 1v18"/>
+<path class="ladder-path" d="M0 11h2V9h2V7h2"/>
+<path class="ladder-path-jump" d="M6 7V5h2V3h2V1h1"/>
+<path class="ladder-path-on" d="M11 1h1"/>
+<path class="ladder-node" d="M1 11h.001M3 9h.001M5 7h.001"/>
+<path class="ladder-node-hole" d="M1 11h.001M3 9h.001M5 7h.001"/>
+<path class="ladder-node-jump" d="M7 5h.001M9 3h.001M11 1h.001"/>
+</g>
+</svg>
+<ol class="ladder-steps">
+<li>
+<div class="ladder-entry"><span class="ladder-tag">規則 1–3 起點</span><svg class="ladder-arrow" viewBox="0 0 12 22" aria-hidden="true"><path d="M6 1v19M1.5 15.5 6 20l4.5-4.5"/></svg></div>
+<span class="ladder-val">警告</span>
+<span class="ladder-ord">第 1 階</span>
+</li>
+<li>
+<span class="ladder-val">禁言 1 天</span>
+<span class="ladder-ord">第 2 階</span>
+</li>
+<li>
+<span class="ladder-val">禁言 7 天</span>
+<span class="ladder-ord">第 3 階</span>
+</li>
+<li class="is-jump">
+<div class="ladder-entry"><span class="ladder-tag ladder-tag-jump">規則 4–9 起點</span><svg class="ladder-arrow" viewBox="0 0 12 22" aria-hidden="true"><path d="M6 1v19M1.5 15.5 6 20l4.5-4.5"/></svg></div>
+<span class="ladder-val">禁言 30 天</span>
+<span class="ladder-ord">第 4 階</span>
+</li>
+<li>
+<span class="ladder-val">禁言 90 天</span>
+<span class="ladder-ord">第 5 階</span>
+</li>
+<li>
+<span class="ladder-val">禁言 180 天</span>
+<span class="ladder-ord">第 6 階起</span>
+</li>
+</ol>
+</div>
+<div class="ladder-ban">
+<span class="chip chip-ban">初犯永久停權</span>
+<svg class="ladder-bypass" viewBox="0 0 800 16" preserveAspectRatio="xMaxYMid slice" aria-hidden="true"><path d="M0 8h792M786 2.5 792 8l-6 5.5M798 0v16"/></svg>
+<p><strong>規則 10–15</strong> 具明確事證時不進階梯，直接永久停權並對全站隱藏既有公開貼文與留言，該身分無法再建立新帳號（換發新護照亦同）。</p>
+</div>
+<p class="ladder-note">累計方式：12 個月內每增一次有效違規就往上一階，若新犯條款起點更高則直接跳至該起點。例如今年 1 月警告、4 月禁言 1 天，之後滿一年沒再違規，隔年 5 月起舊紀錄就不再計入。若先因規則 4–9 禁言 30 天，12 個月內再犯規則 1–3，也會從第 4 階進到第 5 階（90 天），之後每次皆為 180 天。</p>
+</figure>
+
+<ul class="exec-details exec-ban">
+<li><strong>例外直接永久停權</strong>：規則 4–9 雖從禁言 30 天起跳，但若蓄意公開私人住址與家屬危及人身安全（<a href="#privacy">規則 5</a>），或多次蓄意破壞不改，得不經階梯直接永久停權。</li>
+<li><strong>刪帳無法規避永停</strong>：在涉及初犯永久停權之重大違規（規則 5 蓄意肉搜、規則 10–14）審核期間搶先刪除帳號，台社仍可追認永久禁止該身分再註冊，並去識別化公開於<a href="/log">違規處置紀錄</a>。</li>
+<li><strong>法定三次侵權終止</strong>：依《著作權法》累計三次正式侵權移除且未撤銷，台社依法終止服務，不受 12 個月歸零限制（見<a href="#copyright">規則 2</a>）。</li>
+</ul>
+<p class="rule-safe">禁言期間能做與不能做的項目，見<a href="/guide#enforcement">使用說明</a>。</p>
+
+<h4 class="exec-sub">依法主動通報</h4>
+<p>涉及兒少性剝削、急迫生命身體安全威脅或法律明文規定時，台社得主動通報警察或主管機關。若遇急迫生命危險，請直接撥打 <strong>110</strong>、<strong>113</strong> 或 <strong>1925</strong>。</p>
+</div>
+</li>
+
+<li id="step-appeal">
+<div class="exec-step-head">
+<span class="exec-step-num" aria-hidden="true">04</span>
+<h3 class="exec-step-title">14 天內申訴與撤銷</h3>
+</div>
+<div class="exec-step-body">
+<p>對每一筆載有案件編號的處置，都能在 <strong>14 天</strong>內提出 <strong>1 次</strong>申訴。一般帳號於 App 內送出，永久停權者憑原通行密鑰或備用碼登入停權頁申訴，已刪帳遭追認永停者可來信 <a href="mailto:contact@taishe.tw">contact@taishe.tw</a>。</p>
+<p>申訴期間原處置照常執行。複核確認誤判會立刻撤銷，恢復內容、個人檔案或帳號權限，並於<a href="/log">違規處置紀錄</a>註記撤銷。</p>
+</div>
+</li>
+</ol>
+</section>
+
+<section class="qa" id="updates">
+<h2><a href="#updates">規範怎麼修訂</a></h2>
+<p>調整規範前，我們會先在「<a href="/b/taishe">台社</a>」主題版公開提案討論，定案後至少提前 <strong>15 天</strong>全站公告生效日期，處罰不溯及既往。若是對你更有利的修訂，或遇法令強制變更、主管機關要求與重大安全漏洞必須立即止血，才會即時生效並同步在「台社」版公開說明（完整修訂程序見<a href="/terms#revisions">服務條款第 11 條</a>）。</p>
+
+<h3 id="versions">版本紀錄</h3>
+<ul>
+<li id="ver-1-0"><strong>v1.0（2027 年 1 月 1 日生效）</strong>：正式上線初版。</li>
+</ul>
+</section>
+</main>
+{{end}}
