@@ -864,6 +864,7 @@ struct AboutView: View {
                 externalRow("社群規範", url: session.site.appending(path: LegalDocument.rules.rawValue))
                 externalRow("違規處置紀錄", url: session.logURL())
                 externalRow("公開數據", url: session.site.appending(path: "open"))
+                externalRow("開源程式碼", url: URL(string: "https://github.com/taishe-tw/taishe")!)
             }
 
             Section("條款與說明") {
