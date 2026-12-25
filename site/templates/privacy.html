@@ -318,7 +318,8 @@
 <p class="note"><strong>第三方直接調取限制</strong>：執法或司法機關亦可能依法直接向 AWS、Apple 等第三方服務商調取其端點持有的連線或帳號紀錄，該類直接調取台社未必知情。</p>
 
 <ul>
-<li id="no-cookies"><strong>零 Cookie 與零第三方追蹤</strong>：台社網站不使用任何 Cookie，不載入任何第三方腳本或外部字型。網站與行動應用程式均不嵌入任何第三方廣告、數據分析或社群追蹤 SDK。</li>
+<li id="no-cookies"><strong>零追蹤 Cookie 與零第三方追蹤</strong>：台社網站絕不使用任何廣告、數據分析或跨站追蹤 Cookie，也不載入任何第三方腳本或外部字型。目前唯讀網頁階段不使用任何 Cookie。日後開放網頁版登入與互動時，僅會使用維持登入狀態與安全防護所需的必要 Cookie。網站與行動應用程式均不嵌入任何第三方廣告、數據分析或社群追蹤 SDK。</li>
+<li id="web-local-storage"><strong>網站本機儲存</strong>：唯讀網頁版僅在瀏覽器本機儲存（<code>localStorage</code>）記錄一次性提醒的關閉狀態，不儲存個人資料，也不跨站追蹤。</li>
 <li id="local-storage"><strong>iOS App 本機儲存</strong>：
   <ul>
   <li id="local-keychain"><strong>系統鑰匙圈（Keychain）</strong>：保存登入憑證、帳號名片快取、尚未確認保存的備用碼，以及裝置專屬推播解密金鑰。登出或刪除帳號時會一併清除上述全部四項。若未登出而直接移除 App，依 iOS 系統機制，鑰匙圈資料仍可能殘留於裝置本機。</li>

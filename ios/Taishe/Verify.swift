@@ -567,7 +567,7 @@ extension Verdict {
         case .unsupported: "這台裝置不支援讀取護照晶片"
         case .unreadable: "無法讀取晶片"
         case .cancelled: ""
-        case .limited: "這個網路 24 小時內的驗證次數已達上限"
+        case .limited: "這個網路每小時的驗證次數已達上限"
         case .failed(let message):
             (message.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("。") || message.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("."))
                 ? String(message.trimmingCharacters(in: .whitespacesAndNewlines).dropLast())

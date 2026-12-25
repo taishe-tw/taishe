@@ -291,7 +291,6 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Info-Debug.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "台社";
-				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NFCReaderUsageDescription = "讀取護照晶片中的資料以驗證台灣人身分。台社不會儲存你的姓名、照片或證件號碼。";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "連到開發用 Mac 上的台社伺服器。";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "將台社的圖片儲存到你的照片圖庫。";
@@ -304,7 +303,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = tw.taishe.beta;
+				PRODUCT_BUNDLE_IDENTIFIER = tw.taishe.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
@@ -328,7 +327,6 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "台社";
-				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NFCReaderUsageDescription = "讀取護照晶片中的資料以驗證台灣人身分。台社不會儲存你的姓名、照片或證件號碼。";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "將台社的圖片儲存到你的照片圖庫。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -340,7 +338,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = tw.taishe.beta;
+				PRODUCT_BUNDLE_IDENTIFIER = tw.taishe.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
@@ -367,7 +365,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = tw.taishe.beta.notify;
+				PRODUCT_BUNDLE_IDENTIFIER = tw.taishe.app.notify;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
@@ -391,7 +389,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = tw.taishe.beta.notify;
+				PRODUCT_BUNDLE_IDENTIFIER = tw.taishe.app.notify;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;

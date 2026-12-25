@@ -43,14 +43,13 @@ import (
 )
 
 var loose = caps{
-	signupsPerHour:    1000,
 	lookupsPerHour:    1000,
 	guestLookupsPerHr: 1000,
 	guestReadsPerMin:  1000,
 	guestMediaPerMin:  1000,
 	loginsPerIP:       1000,
 	confirmsPer5Min:   1000,
-	passportsPerDay:   1000,
+	passportsPerHour:  1000,
 	uploadsPerDay:     1000,
 	reportsPerDay:     1000,
 	postsPerDay:       1000,

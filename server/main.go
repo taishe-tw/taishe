@@ -97,7 +97,6 @@ func main() {
 type server struct {
 	db             *sql.DB
 	caps           caps
-	signups        *throttle
 	logins         *throttle
 	confirms       *throttle
 	passports      *throttle
@@ -140,7 +139,6 @@ func routes(ctx context.Context, db *sql.DB, c caps) http.Handler {
 	s := &server{
 		db:             db,
 		caps:           c,
-		signups:        newThrottle(),
 		logins:         newThrottle(),
 		confirms:       newThrottle(),
 		passports:      newThrottle(),
@@ -247,14 +245,13 @@ func routes(ctx context.Context, db *sql.DB, c caps) http.Handler {
 }
 
 type caps struct {
-	signupsPerHour    int
 	lookupsPerHour    int
 	guestLookupsPerHr int
 	guestReadsPerMin  int
 	guestMediaPerMin  int
 	loginsPerIP       int
 	confirmsPer5Min   int
-	passportsPerDay   int
+	passportsPerHour  int
 	uploadsPerDay     int
 	reportsPerDay     int
 	postsPerDay       int
@@ -272,14 +269,13 @@ type caps struct {
 }
 
 var defaultCaps = caps{
-	signupsPerHour:    10,
 	lookupsPerHour:    300,
 	guestLookupsPerHr: 60,
 	guestReadsPerMin:  120,
 	guestMediaPerMin:  600,
 	loginsPerIP:       30,
 	confirmsPer5Min:   20,
-	passportsPerDay:   30,
+	passportsPerHour:  30,
 	uploadsPerDay:     30,
 	reportsPerDay:     20,
 	postsPerDay:       5,
@@ -606,8 +602,8 @@ func (s *server) readPassport(w http.ResponseWriter, r *http.Request) ([]byte, s
 		writeError(w, http.StatusServiceUnavailable, "驗證功能尚未開放。")
 		return nil, "", false, false
 	}
-	if !s.passports.allow("ip:"+clientIP(r), s.caps.passportsPerDay, 24*time.Hour) {
-		writeError(w, http.StatusTooManyRequests, "這個網路 24 小時內的驗證次數已達上限，請稍後再試。")
+	if !s.passports.allow("ip:"+clientIP(r), s.caps.passportsPerHour, time.Hour) {
+		writeError(w, http.StatusTooManyRequests, "這個網路每小時的驗證次數已達上限，請稍後再試。")
 		return nil, "", false, false
 	}
 	var in struct {
@@ -818,13 +814,6 @@ func (s *server) createAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "@"+handle+" 已經有人使用了，請換一個。")
 		return
 	}
-	if !s.signups.allow("ip:"+clientIP(r), s.caps.signupsPerHour, time.Hour) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{
-			"error": "這個網路建立的帳號太多了，請稍後再試。",
-			"code":  "rate_limited",
-		})
-		return
-	}
 	tk, ok := s.tickets.consume(in.Ticket)
 	if !ok {
 		writeError(w, http.StatusForbidden, "請先使用護照驗證台灣人身分。")
@@ -990,13 +979,6 @@ func (s *server) reclaimAccount(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-	}
-	if !s.signups.allow("ip:"+clientIP(r), s.caps.signupsPerHour, time.Hour) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{
-			"error": "嘗試次數太多，請稍後再試。",
-			"code":  "rate_limited",
-		})
-		return
 	}
 	valid, exhausted := s.tickets.check(in.Ticket)
 	if !valid {
@@ -5353,7 +5335,7 @@ func newAPNs() *apns {
 		return nil
 	}
 	log.Printf("apns: push on, key %s", id)
-	return &apns{keyID: id, team: envOr("TAISHE_APNS_TEAM", "A566GKMFCS"), topic: envOr("TAISHE_APNS_TOPIC", "tw.taishe.beta"), key: ec,
+	return &apns{keyID: id, team: envOr("TAISHE_APNS_TEAM", "A566GKMFCS"), topic: envOr("TAISHE_APNS_TOPIC", "tw.taishe.app"), key: ec,
 		live: envOr("TAISHE_APNS", "https://api.push.apple.com"), sandbox: envOr("TAISHE_APNS_SANDBOX", "https://api.sandbox.push.apple.com")}
 }
 
@@ -6616,7 +6598,7 @@ func (s *server) sweepOnce() {
 	s.challenges.prune()
 	s.appealTokens.prune()
 	for _, th := range []*throttle{
-		s.signups, s.logins, s.confirms, s.passports, s.lookups,
+		s.logins, s.confirms, s.passports, s.lookups,
 		s.guestLookups, s.guestReads, s.guestMedia, s.postDaily,
 		s.postBoardHr, s.replyDaily, s.replyBurst, s.edits, s.likeBurst, s.uploadAttempts,
 	} {
