@@ -62,11 +62,16 @@ func main() {
 		runAdminCLI(os.Args[2:])
 		return
 	}
-	if key, err := hex.DecodeString(os.Getenv("TAISHE_VERIFY_KEY")); err != nil || len(key) < 32 {
-		log.Printf("warning: TAISHE_VERIFY_KEY missing or shorter than 32 bytes; passport verification disabled")
+	verifyKey, err := loadVerifyKey()
+	if err != nil {
+		log.Fatal(err)
 	}
+	_ = os.Unsetenv("TAISHE_VERIFY_KEY")
 	db := openDB(envOr("TAISHE_DB", "taishe.db"))
 	defer db.Close()
+	if err := verifyDBKey(db, verifyKey); err != nil {
+		log.Fatal(err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	// 預設聽所有介面，真機才連得到 Mac；正式環境設成只聽本機
@@ -74,7 +79,7 @@ func main() {
 	log.Printf("台社 server listening on %s", addr)
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           logging(routes(ctx, db, defaultCaps)),
+		Handler:           logging(routes(ctx, db, defaultCaps, verifyKey)),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -94,8 +99,88 @@ func main() {
 	}
 }
 
+const (
+	dedupSchemeV1   = "1"
+	dedupCheckLabel = "\x00taishe/dedup-check/v1"
+)
+
+func loadVerifyKey() ([]byte, error) {
+	var raw, source string
+	found := false
+	if dir := os.Getenv("CREDENTIALS_DIRECTORY"); dir != "" {
+		path := filepath.Join(dir, "verify-key")
+		b, err := os.ReadFile(path)
+		if err == nil {
+			raw, source, found = string(b), path, true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("無法讀取驗證金鑰 %s：%w", path, err)
+		}
+	}
+	if !found {
+		if path := os.Getenv("TAISHE_VERIFY_KEY_FILE"); path != "" {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return nil, fmt.Errorf("無法讀取驗證金鑰檔 %s：%w", path, err)
+			}
+			raw, source, found = string(b), path, true
+		} else if v, ok := os.LookupEnv("TAISHE_VERIFY_KEY"); ok && v != "" {
+			raw, source, found = v, "TAISHE_VERIFY_KEY", true
+		}
+	}
+	if !found {
+		return nil, errors.New("缺少驗證金鑰（請透過 systemd LoadCredential=verify-key、TAISHE_VERIFY_KEY_FILE 或 TAISHE_VERIFY_KEY 提供 64 碼十六進位金鑰）")
+	}
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) != 64 {
+		return nil, fmt.Errorf("驗證金鑰（%s）長度必須為 64 個十六進位字元（32 bytes），目前為 %d 個字元", source, len(trimmed))
+	}
+	key, err := hex.DecodeString(trimmed)
+	if err != nil || len(key) != 32 {
+		return nil, fmt.Errorf("驗證金鑰（%s）不是有效的 64 碼十六進位字串", source)
+	}
+	return key, nil
+}
+
+func dedupMAC(key []byte, raw string) []byte {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(raw))
+	return mac.Sum(nil)
+}
+
+func dedupCheckHex(key []byte) string {
+	return hex.EncodeToString(dedupMAC(key, dedupCheckLabel))
+}
+
+func verifyDBKey(db *sql.DB, key []byte) error {
+	if len(key) != 32 {
+		return fmt.Errorf("驗證金鑰長度必須為 32 bytes，目前為 %d bytes", len(key))
+	}
+	var scheme, stored string
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'dedup_scheme'`).Scan(&scheme); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("資料庫尚未初始化金鑰校驗值（缺少 meta.dedup_scheme）；請確認金鑰無誤後執行 taishe-api admin keycheck init")
+		}
+		return fmt.Errorf("讀取 meta.dedup_scheme 失敗：%w", err)
+	}
+	if scheme != dedupSchemeV1 {
+		return fmt.Errorf("資料庫的 dedup_scheme=%q 與此版本支援的 %q 不符", scheme, dedupSchemeV1)
+	}
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'dedup_check'`).Scan(&stored); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("資料庫尚未初始化金鑰校驗值（缺少 meta.dedup_check）；請確認金鑰無誤後執行 taishe-api admin keycheck init")
+		}
+		return fmt.Errorf("讀取 meta.dedup_check 失敗：%w", err)
+	}
+	want := dedupCheckHex(key)
+	if subtle.ConstantTimeCompare([]byte(stored), []byte(want)) != 1 {
+		return errors.New("載入的驗證金鑰與資料庫綁定的校驗值不符，拒絕啟動以防污染去重資料")
+	}
+	return nil
+}
+
 type server struct {
 	db             *sql.DB
+	verifyKey      []byte
 	caps           caps
 	logins         *throttle
 	confirms       *throttle
@@ -121,9 +206,11 @@ type server struct {
 	openMu         sync.Mutex
 	openAt         time.Time
 	openCached     webOpenStats
+	reportAlertMu  sync.Mutex
+	reportAlertAt  time.Time
 }
 
-func routes(ctx context.Context, db *sql.DB, c caps) http.Handler {
+func routes(ctx context.Context, db *sql.DB, c caps, verifyKey []byte) http.Handler {
 	wa, err := webauthn.New(&webauthn.Config{
 		RPID:          rpID,
 		RPDisplayName: "台社",
@@ -138,6 +225,7 @@ func routes(ctx context.Context, db *sql.DB, c caps) http.Handler {
 	}
 	s := &server{
 		db:             db,
+		verifyKey:      bytes.Clone(verifyKey),
 		caps:           c,
 		logins:         newThrottle(),
 		confirms:       newThrottle(),
@@ -597,8 +685,7 @@ func (s *server) recordAttempt(result string, owner any) {
 }
 
 func (s *server) readPassport(w http.ResponseWriter, r *http.Request) ([]byte, string, bool, bool) {
-	key, err := hex.DecodeString(os.Getenv("TAISHE_VERIFY_KEY"))
-	if err != nil || len(key) < 32 {
+	if len(s.verifyKey) != 32 {
 		writeError(w, http.StatusServiceUnavailable, "驗證功能尚未開放。")
 		return nil, "", false, false
 	}
@@ -644,9 +731,7 @@ func (s *server) readPassport(w http.ResponseWriter, r *http.Request) ([]byte, s
 		writeError(w, http.StatusUnprocessableEntity, "這本護照已經過期，請使用仍在效期內的護照。")
 		return nil, "", false, false
 	}
-	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(id))
-	return mac.Sum(nil), expiry.Format("2006-01-02"), minor && in.GuardianConsent, true
+	return dedupMAC(s.verifyKey, id), expiry.Format("2006-01-02"), minor && in.GuardianConsent, true
 }
 
 func taipeiDate(rfc3339 string) string {
@@ -4299,12 +4384,16 @@ var reportReasons = map[string]bool{
 	"wrong_board":    true,
 }
 
-func (s *server) createLegalHold(tx *sql.Tx, triggerKind string, triggerID int64, targetKind string, targetID, authorID int64, authorHandle string, snapshot any, mediaNames []string) error {
+func (s *server) createLegalHold(tx *sql.Tx, triggerKind string, triggerID int64, targetKind string, targetID, authorID int64, authorHandle string, snapshot any, mediaNames []string, dedupKey []byte) error {
 	raw, _ := json.Marshal(snapshot)
 	at := time.Now().UTC()
 	expires := at.Add(time.Duration(s.caps.legalHoldDays) * 24 * time.Hour).Format(time.RFC3339)
-	if _, err := tx.Exec(`INSERT INTO legal_holds (trigger_kind, trigger_id, target_kind, target_id, author_id, author_handle, snapshot_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		triggerKind, triggerID, targetKind, targetID, authorID, authorHandle, string(raw), at.Format(time.RFC3339), expires); err != nil {
+	var dedupArg any
+	if len(dedupKey) > 0 {
+		dedupArg = dedupKey
+	}
+	if _, err := tx.Exec(`INSERT INTO legal_holds (trigger_kind, trigger_id, target_kind, target_id, author_id, author_handle, snapshot_json, dedup_key, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		triggerKind, triggerID, targetKind, targetID, authorID, authorHandle, string(raw), dedupArg, at.Format(time.RFC3339), expires); err != nil {
 		return err
 	}
 	for _, name := range mediaNames {
@@ -4427,15 +4516,16 @@ func (s *server) report(w http.ResponseWriter, r *http.Request, user int64) {
 		var res sql.Result
 		res, err = tx.Exec(`INSERT INTO reports (reporter_id, kind, target_id, author_id, reason, note, snapshot, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			user, in.Kind, in.ID, author, in.Reason, note, strings.TrimSpace(snapshotText), at)
+		if err == nil {
+			rid, _ = res.LastInsertId()
+		}
 		// 發錯主題版不涉違規或法律爭議，不建 180 天存證凍結
 		if err == nil && in.Reason != "wrong_board" {
-			rid, _ = res.LastInsertId()
+			var holdDedup []byte
 			// 六類重大安全與違法檢舉（兒少、私密影像、暴力、自殘、肉搜、詐騙與違法管制商品）一併凍結推播位址、加密代碼與 7 天內寫入 IP 供檢警依法調取
 			if urgent {
-				dedupHex, devTokens, writeIPs := seriousEvidenceTx(tx, author, in.Kind, in.ID, holdMedia)
-				if dedupHex != "" {
-					holdObj["dedup_hex"] = dedupHex
-				}
+				dedupKey, devTokens, writeIPs := seriousEvidenceTx(tx, author, in.Kind, in.ID, holdMedia)
+				holdDedup = dedupKey
 				if len(devTokens) > 0 {
 					holdObj["device_tokens"] = devTokens
 				}
@@ -4444,7 +4534,7 @@ func (s *server) report(w http.ResponseWriter, r *http.Request, user int64) {
 				}
 			}
 			// 檢舉觸發當下即依分流保留原則凍結原文、圖片與紀錄存證 180 天
-			err = s.createLegalHold(tx, "report", rid, in.Kind, in.ID, author, authorHandle, holdObj, holdMedia)
+			err = s.createLegalHold(tx, "report", rid, in.Kind, in.ID, author, authorHandle, holdObj, holdMedia, holdDedup)
 		}
 		// 僅五類人身安全緊急檢舉觸發 3 人自動暫時隱藏（人工放行免疫後的貼文不再重複觸發）
 		if err == nil && canAutoHide && (in.Kind == "post" || in.Kind == "reply") {
@@ -4479,6 +4569,8 @@ func (s *server) report(w http.ResponseWriter, r *http.Request, user int64) {
 	}
 	if urgent {
 		go s.alertUrgentReport(rid, in.Kind, in.ID, in.Reason, autoHidden)
+	} else if s.takeNormalReportAlert() {
+		go s.alertReport(rid, in.Kind, in.ID, in.Reason)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -4883,6 +4975,49 @@ func (b *bucket) send(method, name, contentType string, body []byte) error {
 	}
 	_, err := b.request("s3", b.region, method, b.endpoint+"/media/"+name, header, body)
 	return err
+}
+
+func (b *bucket) get(name string) ([]byte, error) {
+	target, err := b.link(name, time.Minute)
+	if err != nil {
+		return nil, err
+	}
+	res, err := awsClient.Get(target)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	out, err := io.ReadAll(io.LimitReader(res.Body, maxImageBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode/100 != 2 {
+		return nil, fmt.Errorf("s3 GET /media/%s: %d %.512s", name, res.StatusCode, out)
+	}
+	if len(out) > maxImageBytes {
+		return nil, fmt.Errorf("s3 GET /media/%s: 檔案超過大小上限", name)
+	}
+	return out, nil
+}
+
+const normalReportAlertCooldown = 10 * time.Minute
+
+func (s *server) takeNormalReportAlert() bool {
+	s.reportAlertMu.Lock()
+	defer s.reportAlertMu.Unlock()
+	if !s.reportAlertAt.IsZero() && time.Since(s.reportAlertAt) < normalReportAlertCooldown {
+		return false
+	}
+	s.reportAlertAt = time.Now()
+	return true
+}
+
+// 一般檢舉發送節流提醒（每 10 分鐘最多一封，不含內文與帳號，確保不漏 24 小時人工審核）
+func (s *server) alertReport(reportID int64, kind string, targetID int64, reason string) {
+	subject := fmt.Sprintf("[Taishe Report] #%d (%s)", reportID, reason)
+	msg := fmt.Sprintf("收到一般檢舉 #%d（%s #%d｜類別：%s），請於 24 小時內審核。\n10 分鐘內若有其他一般檢舉不再重複寄信。\n查看詳情：go run ./server admin report %d",
+		reportID, kind, targetID, reason, reportID)
+	s.publishAlert(subject, msg)
 }
 
 // 重大安全檢舉即時發送 AWS SNS 告警（僅含檢舉編號與類別，絕不經由郵件通道傳送貼文內容或帳號個資）
@@ -7061,6 +7196,12 @@ CREATE TABLE IF NOT EXISTS banned_identities (
 	rule       TEXT NOT NULL,
 	created_at TEXT NOT NULL
 );
+`, `
+CREATE TABLE IF NOT EXISTS meta (
+	key   TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
+ALTER TABLE legal_holds ADD COLUMN dedup_key BLOB;
 `}
 
 func openDB(path string) *sql.DB {

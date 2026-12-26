@@ -2,13 +2,13 @@ package main
 
 import (
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -69,6 +69,14 @@ func runAdminCLI(args []string) {
 		printAdminUsage(os.Stdout)
 		return
 	}
+	if len(args) == 2 && args[0] == "keycheck" && args[1] == "print" {
+		key, err := loadVerifyKey()
+		if err != nil {
+			fatalAdmin(err.Error())
+		}
+		fmt.Fprintln(os.Stdout, dedupCheckHex(key))
+		return
+	}
 	var dbPath string
 	if args[0] == "--db" || args[0] == "--local" {
 		if len(args) < 3 {
@@ -84,6 +92,12 @@ func runAdminCLI(args []string) {
 		if _, err := os.Stat(prodDBPath); err == nil {
 			dbPath = prodDBPath
 		}
+	}
+	if args[0] == "media" {
+		if err := adminMedia(args[1:], os.Stdout); err != nil {
+			fatalAdmin(err.Error())
+		}
+		return
 	}
 	if dbPath == "" {
 		if err := forwardAdminSSH(args); err != nil {
@@ -106,10 +120,143 @@ func runAdminCLI(args []string) {
 		}
 		return
 	}
+	if len(args) == 2 && args[0] == "keycheck" && args[1] == "db" {
+		if err := adminKeycheckDB(dbPath, os.Stdout); err != nil {
+			fatalAdmin(err.Error())
+		}
+		return
+	}
 	db := openDB(dbPath)
 	defer db.Close()
 	if err := runAdminDB(db, args, os.Stdout); err != nil {
 		fatalAdmin(err.Error())
+	}
+}
+
+// 唯讀讀取 meta.dedup_check（不跑遷移，供部署腳本在替換執行檔前驗證）
+func adminKeycheckDB(dbPath string, out io.Writer) error {
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)&mode=ro")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var hasMeta int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='meta'`).Scan(&hasMeta); err != nil {
+		return err
+	}
+	if hasMeta == 0 {
+		return nil
+	}
+	var stored string
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'dedup_check'`).Scan(&stored); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	fmt.Fprintln(out, stored)
+	return nil
+}
+
+func adminKeycheck(db *sql.DB, args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("用法：keycheck print | db | verify | init [--force]")
+	}
+	switch args[0] {
+	case "print":
+		if len(args) != 1 {
+			return errors.New("用法：keycheck print")
+		}
+		key, err := loadVerifyKey()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(out, dedupCheckHex(key))
+		return nil
+	case "db":
+		if len(args) != 1 {
+			return errors.New("用法：keycheck db")
+		}
+		var stored string
+		if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'dedup_check'`).Scan(&stored); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		fmt.Fprintln(out, stored)
+		return nil
+	case "verify":
+		if len(args) != 1 {
+			return errors.New("用法：keycheck verify")
+		}
+		key, err := loadVerifyKey()
+		if err != nil {
+			return err
+		}
+		if err := verifyDBKey(db, key); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "ok %s\n", dedupCheckHex(key))
+		return nil
+	case "init":
+		force := false
+		if len(args) == 2 && args[1] == "--force" {
+			force = true
+		} else if len(args) != 1 {
+			return errors.New("用法：keycheck init [--force]")
+		}
+		key, err := loadVerifyKey()
+		if err != nil {
+			return err
+		}
+		want := dedupCheckHex(key)
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+
+		var existingCheck, existingScheme string
+		errCheck := tx.QueryRow(`SELECT value FROM meta WHERE key = 'dedup_check'`).Scan(&existingCheck)
+		if errCheck == nil {
+			_ = tx.QueryRow(`SELECT value FROM meta WHERE key = 'dedup_scheme'`).Scan(&existingScheme)
+			if existingCheck == want && existingScheme == dedupSchemeV1 {
+				fmt.Fprintf(out, "金鑰校驗值已初始化且相符：%s\n", want)
+				return nil
+			}
+			return errors.New("資料庫已綁定另一組金鑰校驗值（meta.dedup_check 不符），拒絕覆寫。")
+		}
+		if !errors.Is(errCheck, sql.ErrNoRows) {
+			return errCheck
+		}
+
+		var total int
+		for _, q := range []string{
+			`SELECT count(*) FROM users`,
+			`SELECT count(*) FROM passport_cooldowns`,
+			`SELECT count(*) FROM banned_identities`,
+			`SELECT count(*) FROM legal_holds WHERE dedup_key IS NOT NULL`,
+		} {
+			var n int
+			if err := tx.QueryRow(q).Scan(&n); err != nil {
+				return err
+			}
+			total += n
+		}
+		if total > 0 && !force {
+			return fmt.Errorf("資料庫已有 %d 筆去重紀錄，請確認載入的是原正式金鑰後，再加 --force 執行一次初始化。", total)
+		}
+		if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES ('dedup_scheme', ?), ('dedup_check', ?)`, dedupSchemeV1, want); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, want)
+		return nil
+	default:
+		return errors.New("用法：keycheck print | db | verify | init [--force]")
 	}
 }
 
@@ -161,6 +308,16 @@ func printAdminUsage(w io.Writer) {
 用法（本機在 ~/taishe 執行 go run ./server admin ...，正式機執行 sudo -u taishe /usr/local/bin/taishe-api admin ...）：
   stats
       輸出儀表板統計 JSON（不含檢舉內文、檢舉人與被檢舉帳號）
+  inbox
+      輸出待辦收件匣 JSON（含統計、待處理檢舉、待複核申訴、暫時隱藏內容與近期處置）
+  inspect-report ID
+      輸出單則檢舉審核脈絡 JSON（含標的現況、作者累犯與 auto 預覽、檢舉人紀錄與附圖清單）
+  inspect-appeal ID
+      輸出單筆申訴審核脈絡 JSON（含原處置快照、作者紀錄與附圖清單）
+  inspect-user HANDLE
+      輸出單一帳號詳情與歷史處置 JSON
+  media NAME [--bucket BUCKET] [--dir DIR]
+      驗證檔名後將單張圖片原始位元組寫至標準輸出（本機工作台不落地預覽用）
   reports
       列出待處理檢舉（六類重大安全與違法檢舉優先置頂）
   report ID
@@ -212,6 +369,8 @@ func printAdminUsage(w io.Writer) {
       不跑遷移檢查資料庫是否仍為舊測試版（含 circles 表），供部署腳本使用
   backup DST
       不跑遷移以內建 SQLite 3.53 透過 VACUUM INTO 建立一致快照，供部署腳本使用
+  keycheck print | db | verify | init [--force]
+      輸出目前金鑰的公開校驗指紋、唯讀查詢資料庫校驗值、驗證吻合，或執行一次性初始化
 `)
 }
 
@@ -236,6 +395,25 @@ func runAdminDB(db *sql.DB, args []string, out io.Writer) error {
 	switch cmd {
 	case "stats":
 		return adminStats(db, out)
+	case "inbox":
+		return adminInbox(db, out)
+	case "inspect-report":
+		id, err := parseSingleID(rest, "用法：inspect-report ID")
+		if err != nil {
+			return err
+		}
+		return adminInspectReport(db, id, out)
+	case "inspect-appeal":
+		id, err := parseSingleID(rest, "用法：inspect-appeal ID")
+		if err != nil {
+			return err
+		}
+		return adminInspectAppeal(db, id, out)
+	case "inspect-user":
+		if len(rest) != 1 {
+			return errors.New("用法：inspect-user HANDLE")
+		}
+		return adminInspectUser(db, rest[0], out)
 	case "reports":
 		return adminReports(db, out)
 	case "report":
@@ -301,6 +479,8 @@ func runAdminDB(db *sql.DB, args []string, out io.Writer) error {
 		return adminDecideAppeal(db, rest, true, out)
 	case "uphold":
 		return adminDecideAppeal(db, rest, false, out)
+	case "keycheck":
+		return adminKeycheck(db, rest, out)
 	default:
 		return fmt.Errorf("未知子命令：%s", cmd)
 	}
@@ -746,11 +926,12 @@ func adminAction(db *sql.DB, args []string, out io.Writer) error {
 	if postID > 0 {
 		holdTarget = postID
 	}
+	var holdDedup any
 	// 僅在涉及重大刑案或人身安全規則的永久停權時，一併凍結推播位址、加密代碼與 7 天內寫入 IP 供檢警依法調取（於刪除 devices 前擷取）
 	if action == "suspend" && isSeriousRule(rule) {
-		dedupHex, devTokens, writeIPs := seriousEvidenceTx(tx, uid, targetKind, holdTarget, holdMedia)
-		if dedupHex != "" {
-			snapshot["dedup_hex"] = dedupHex
+		dedupKey, devTokens, writeIPs := seriousEvidenceTx(tx, uid, targetKind, holdTarget, holdMedia)
+		if len(dedupKey) > 0 {
+			holdDedup = dedupKey
 		}
 		if len(devTokens) > 0 {
 			snapshot["device_tokens"] = devTokens
@@ -760,9 +941,9 @@ func adminAction(db *sql.DB, args []string, out io.Writer) error {
 		}
 	}
 	snapBytes, _ := json.Marshal(snapshot)
-	if _, err := tx.Exec(`INSERT INTO legal_holds (trigger_kind, trigger_id, target_kind, target_id, author_id, author_handle, snapshot_json, created_at, expires_at)
-		VALUES ('moderation', ?, ?, ?, ?, ?, ?, ?, ?)`,
-		logID, targetKind, holdTarget, uid, currentHandle, string(snapBytes), at, holdExp); err != nil {
+	if _, err := tx.Exec(`INSERT INTO legal_holds (trigger_kind, trigger_id, target_kind, target_id, author_id, author_handle, snapshot_json, dedup_key, created_at, expires_at)
+		VALUES ('moderation', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		logID, targetKind, holdTarget, uid, currentHandle, string(snapBytes), holdDedup, at, holdExp); err != nil {
 		return err
 	}
 	if err := holdMediaTx(tx, holdMedia, holdExp); err != nil {
@@ -1047,11 +1228,12 @@ func adminHold(db *sql.DB, args []string, out io.Writer) error {
 	at := nowTime.Format(time.RFC3339)
 	exp := nowTime.Add(time.Duration(days) * 24 * time.Hour).Format(time.RFC3339)
 	payload := map[string]any{"note": note, "target": snap}
+	var holdDedup any
 	freezeIDs := trigger != "dispute"
 	if freezeIDs {
-		dedupHex, devTokens, writeIPs := seriousEvidenceTx(tx, authorID, kind, id, media)
-		if dedupHex != "" {
-			payload["dedup_hex"] = dedupHex
+		dedupKey, devTokens, writeIPs := seriousEvidenceTx(tx, authorID, kind, id, media)
+		if len(dedupKey) > 0 {
+			holdDedup = dedupKey
 		}
 		if len(devTokens) > 0 {
 			payload["device_tokens"] = devTokens
@@ -1065,8 +1247,8 @@ func adminHold(db *sql.DB, args []string, out io.Writer) error {
 	if authorID > 0 {
 		authorArg = authorID
 	}
-	if _, err := tx.Exec(`INSERT INTO legal_holds (trigger_kind, target_kind, target_id, author_id, author_handle, snapshot_json, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, trigger, kind, id, authorArg, authorHandle, string(raw), at, exp); err != nil {
+	if _, err := tx.Exec(`INSERT INTO legal_holds (trigger_kind, target_kind, target_id, author_id, author_handle, snapshot_json, dedup_key, created_at, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, trigger, kind, id, authorArg, authorHandle, string(raw), holdDedup, at, exp); err != nil {
 		return err
 	}
 	if err := holdMediaTx(tx, media, exp); err != nil {
@@ -2047,12 +2229,12 @@ type writeIPRecord struct {
 	CreatedAt string `json:"created_at"`
 }
 
-// 僅用於五類緊急檢舉、機關調取存證與永久停權：在 180 天存證快照中凍結推播位址、假名代碼雜湊與尚在 7 天內的寫入 IP
-func seriousEvidenceTx(tx *sql.Tx, userID int64, targetKind string, targetID int64, mediaNames []string) (string, []string, []writeIPRecord) {
-	var dedupHex string
+// 僅用於六類重大檢舉、機關調取存證與重大永久停權：擷取假名代碼、推播位址與尚在 7 天內的寫入 IP
+func seriousEvidenceTx(tx *sql.Tx, userID int64, targetKind string, targetID int64, mediaNames []string) ([]byte, []string, []writeIPRecord) {
+	var dedupKey []byte
 	var tokens []string
 	if userID > 0 {
-		_ = tx.QueryRow(`SELECT COALESCE(hex(dedup_key), '') FROM users WHERE id = ?`, userID).Scan(&dedupHex)
+		_ = tx.QueryRow(`SELECT dedup_key FROM users WHERE id = ?`, userID).Scan(&dedupKey)
 		if rows, err := tx.Query(`SELECT token FROM devices WHERE user_id = ? ORDER BY updated_at DESC`, userID); err == nil {
 			for rows.Next() {
 				var tok string
@@ -2108,7 +2290,7 @@ func seriousEvidenceTx(tx *sql.Tx, userID int64, targetKind string, targetID int
 			rows.Close()
 		}
 	}
-	return dedupHex, tokens, ips
+	return dedupKey, tokens, ips
 }
 
 func extractSnapMedia(obj map[string]any) []string {
@@ -2127,18 +2309,19 @@ func extractSnapMedia(obj map[string]any) []string {
 }
 
 func stripReportSeriousEvidenceTx(tx *sql.Tx, targetKind string, targetID int64) error {
-	rows, err := tx.Query(`SELECT id, snapshot_json FROM legal_holds WHERE trigger_kind = 'report' AND target_kind = ? AND target_id = ?`, targetKind, targetID)
+	rows, err := tx.Query(`SELECT id, snapshot_json, length(COALESCE(dedup_key, X'')) > 0 FROM legal_holds WHERE trigger_kind = 'report' AND target_kind = ? AND target_id = ?`, targetKind, targetID)
 	if err != nil {
 		return err
 	}
 	type pair struct {
-		id  int64
-		raw string
+		id       int64
+		raw      string
+		hasDedup bool
 	}
 	var holds []pair
 	for rows.Next() {
 		var p pair
-		if rows.Scan(&p.id, &p.raw) == nil {
+		if rows.Scan(&p.id, &p.raw, &p.hasDedup) == nil {
 			holds = append(holds, p)
 		}
 	}
@@ -2146,12 +2329,17 @@ func stripReportSeriousEvidenceTx(tx *sql.Tx, targetKind string, targetID int64)
 	for _, h := range holds {
 		var obj map[string]any
 		if json.Unmarshal([]byte(h.raw), &obj) != nil {
+			if h.hasDedup {
+				if _, err := tx.Exec(`UPDATE legal_holds SET dedup_key = NULL WHERE id = ?`, h.id); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		_, hasD := obj["dedup_hex"]
 		_, hasT := obj["device_tokens"]
 		_, hasI := obj["write_ips"]
-		if !hasD && !hasT && !hasI {
+		if !h.hasDedup && !hasD && !hasT && !hasI {
 			continue
 		}
 		delete(obj, "dedup_hex")
@@ -2161,7 +2349,7 @@ func stripReportSeriousEvidenceTx(tx *sql.Tx, targetKind string, targetID int64)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE legal_holds SET snapshot_json = ? WHERE id = ?`, string(updated), h.id); err != nil {
+		if _, err := tx.Exec(`UPDATE legal_holds SET snapshot_json = ?, dedup_key = NULL WHERE id = ?`, string(updated), h.id); err != nil {
 			return err
 		}
 	}
@@ -2231,27 +2419,19 @@ func adminBanDeleted(db *sql.DB, args []string, out io.Writer) error {
 	}
 	defer tx.Rollback()
 
-	var targetKind, snapRaw string
+	var targetKind string
 	var targetID int64
-	err = tx.QueryRow(`SELECT target_kind, target_id, snapshot_json FROM legal_holds WHERE id = ?`, holdID).
-		Scan(&targetKind, &targetID, &snapRaw)
+	var dedupKey []byte
+	err = tx.QueryRow(`SELECT target_kind, target_id, dedup_key FROM legal_holds WHERE id = ?`, holdID).
+		Scan(&targetKind, &targetID, &dedupKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("找不到存證 #%d。", holdID)
 	}
 	if err != nil {
 		return err
 	}
-	var snap map[string]any
-	if err := json.Unmarshal([]byte(snapRaw), &snap); err != nil {
-		return fmt.Errorf("存證 #%d 格式受損：%w", holdID, err)
-	}
-	dedupHex, _ := snap["dedup_hex"].(string)
-	if dedupHex == "" {
+	if len(dedupKey) == 0 {
 		return fmt.Errorf("存證 #%d 不含加密代碼，無法執行刪帳後永久停權。", holdID)
-	}
-	dedupKey, err := hex.DecodeString(dedupHex)
-	if err != nil || len(dedupKey) == 0 {
-		return fmt.Errorf("存證 #%d 的加密代碼格式無效。", holdID)
 	}
 	boardName := "已刪除帳號"
 	if targetKind == "post" || targetKind == "reply" {
@@ -2288,4 +2468,593 @@ func adminBanDeleted(db *sql.DB, args []string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "已依 %s 追認永久禁止該身分再註冊（案件 %s，存證 #%d）。\n", rule, code, holdID)
 	return nil
+}
+
+// 供本機審核工作台不落地讀取圖片：有設 bucket 就從 S3 讀，否則讀本機媒體資料夾
+func adminMedia(args []string, out io.Writer) error {
+	pos, vals, _, err := parseFlexArgs(args, map[string]bool{"--bucket": true, "--dir": true}, nil)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return errors.New("用法：media NAME [--bucket BUCKET] [--dir DIR]")
+	}
+	name := pos[0]
+	if !mediaName.MatchString(name) {
+		return fmt.Errorf("無效圖片檔名：%s", name)
+	}
+	bucketName := vals["--bucket"]
+	if bucketName == "" {
+		bucketName = os.Getenv("TAISHE_BUCKET")
+	}
+	var raw []byte
+	if bucketName != "" {
+		b := &bucket{
+			region:   envOr("TAISHE_REGION", "ap-east-2"),
+			endpoint: envOr("TAISHE_S3", "https://"+bucketName+".s3."+envOr("TAISHE_REGION", "ap-east-2")+".amazonaws.com"),
+		}
+		raw, err = b.get(name)
+	} else {
+		dir := vals["--dir"]
+		if dir == "" {
+			dir = mediaDir()
+		}
+		raw, err = os.ReadFile(filepath.Join(dir, name))
+	}
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(raw)
+	return err
+}
+
+type adminInboxReport struct {
+	ID             int64  `json:"id"`
+	Kind           string `json:"kind"`
+	TargetID       int64  `json:"target_id"`
+	Reason         string `json:"reason"`
+	Urgent         bool   `json:"urgent"`
+	Note           string `json:"note"`
+	AuthorHandle   string `json:"author_handle"`
+	ReporterHandle string `json:"reporter_handle"`
+	OpenCount      int    `json:"open_count"`
+	CreatedAt      string `json:"created_at"`
+}
+
+type adminInboxAppeal struct {
+	ID           int64  `json:"id"`
+	LogID        int64  `json:"log_id"`
+	CaseCode     string `json:"case_code"`
+	Handle       string `json:"handle"`
+	Rule         string `json:"rule"`
+	Action       string `json:"action"`
+	Summary      string `json:"summary"`
+	Reason       string `json:"reason"`
+	TargetPostID int64  `json:"target_post_id"`
+	CreatedAt    string `json:"created_at"`
+}
+
+type adminInboxHidden struct {
+	ID          int64    `json:"id"`
+	Kind        string   `json:"kind"`
+	Board       string   `json:"board"`
+	Author      string   `json:"author"`
+	HiddenAt    string   `json:"hidden_at"`
+	AgeDays     int      `json:"age_days"`
+	Overdue     bool     `json:"overdue"`
+	Title       string   `json:"title"`
+	Body        string   `json:"body"`
+	DisputeNote string   `json:"dispute_note"`
+	Photos      []string `json:"photos"`
+}
+
+type adminLogItem struct {
+	ID           int64  `json:"id"`
+	CaseCode     string `json:"case_code"`
+	Handle       string `json:"handle"`
+	TargetPostID int64  `json:"target_post_id"`
+	BoardName    string `json:"board_name"`
+	Rule         string `json:"rule"`
+	Action       string `json:"action"`
+	Summary      string `json:"summary"`
+	AppealStatus string `json:"appeal_status"`
+	CreatedAt    string `json:"created_at"`
+}
+
+func adminInbox(db *sql.DB, out io.Writer) error {
+	var statsRaw string
+	if err := db.QueryRow(adminStatsSQL).Scan(&statsRaw); err != nil {
+		return err
+	}
+
+	reports := []adminInboxReport{}
+	rows, err := db.Query(`SELECT r.id, r.kind, r.target_id, r.reason, r.note,
+		COALESCE(u.handle, ''), COALESCE(x.handle, ''),
+		(SELECT count(*) FROM reports r2 WHERE r2.kind = r.kind AND r2.target_id = r.target_id AND r2.resolved_at IS NULL),
+		r.created_at
+		FROM reports r
+		LEFT JOIN users u ON u.id = r.author_id
+		LEFT JOIN users x ON x.id = r.reporter_id
+		WHERE r.resolved_at IS NULL
+		ORDER BY CASE WHEN r.reason IN ('csae', 'intimate-media', 'violence', 'self-harm', 'privacy', 'illegal') THEN 0 ELSE 1 END, r.id`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var r adminInboxReport
+		if err := rows.Scan(&r.ID, &r.Kind, &r.TargetID, &r.Reason, &r.Note, &r.AuthorHandle, &r.ReporterHandle, &r.OpenCount, &r.CreatedAt); err != nil {
+			rows.Close()
+			return err
+		}
+		r.Urgent = urgentReportReasons[r.Reason]
+		reports = append(reports, r)
+	}
+	rows.Close()
+
+	appeals := []adminInboxAppeal{}
+	rows, err = db.Query(`SELECT a.id, a.log_id, ml.case_code, u.handle, ml.rule, ml.action, ml.summary, a.reason, COALESCE(ml.target_post_id, 0), a.created_at
+		FROM appeals a JOIN moderation_logs ml ON ml.id = a.log_id JOIN users u ON u.id = a.user_id
+		WHERE a.status = 'pending' ORDER BY a.id`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var a adminInboxAppeal
+		if err := rows.Scan(&a.ID, &a.LogID, &a.CaseCode, &a.Handle, &a.Rule, &a.Action, &a.Summary, &a.Reason, &a.TargetPostID, &a.CreatedAt); err != nil {
+			rows.Close()
+			return err
+		}
+		appeals = append(appeals, a)
+	}
+	rows.Close()
+
+	hidden := []adminInboxHidden{}
+	nowTime := time.Now().UTC()
+	rows, err = db.Query(`SELECT p.id, CASE WHEN p.parent_id IS NULL THEN 'post' ELSE 'reply' END, COALESCE(b.name, ''), COALESCE(u.handle, ''), p.hidden_at, p.title, p.text, p.dispute_note
+		FROM forum_posts p
+		LEFT JOIN forum_boards b ON b.id = p.board_id
+		LEFT JOIN users u ON u.id = p.author_id
+		WHERE p.hidden_at IS NOT NULL AND p.removed_at IS NULL AND p.deleted_at IS NULL
+		ORDER BY p.hidden_at ASC`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var h adminInboxHidden
+		if err := rows.Scan(&h.ID, &h.Kind, &h.Board, &h.Author, &h.HiddenAt, &h.Title, &h.Body, &h.DisputeNote); err != nil {
+			rows.Close()
+			return err
+		}
+		if t, perr := time.Parse(time.RFC3339, h.HiddenAt); perr == nil {
+			h.AgeDays = int(nowTime.Sub(t).Hours() / 24)
+			h.Overdue = h.AgeDays >= 14
+		}
+		h.Photos = postMediaList(db, h.ID)
+		hidden = append(hidden, h)
+	}
+	rows.Close()
+
+	logs := []adminLogItem{}
+	rows, err = db.Query(`SELECT ml.id, ml.case_code, COALESCE(u.handle, ''), COALESCE(ml.target_post_id, 0), ml.board_name, ml.rule, ml.action, ml.summary, ml.appeal_status, ml.created_at
+		FROM moderation_logs ml LEFT JOIN users u ON u.id = ml.target_user_id
+		ORDER BY ml.id DESC LIMIT 25`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var l adminLogItem
+		if err := rows.Scan(&l.ID, &l.CaseCode, &l.Handle, &l.TargetPostID, &l.BoardName, &l.Rule, &l.Action, &l.Summary, &l.AppealStatus, &l.CreatedAt); err != nil {
+			rows.Close()
+			return err
+		}
+		logs = append(logs, l)
+	}
+	rows.Close()
+
+	return json.NewEncoder(out).Encode(struct {
+		Stats      json.RawMessage    `json:"stats"`
+		Reports    []adminInboxReport `json:"reports"`
+		Appeals    []adminInboxAppeal `json:"appeals"`
+		Hidden     []adminInboxHidden `json:"hidden"`
+		RecentLogs []adminLogItem     `json:"recent_logs"`
+	}{
+		Stats:      json.RawMessage(statsRaw),
+		Reports:    reports,
+		Appeals:    appeals,
+		Hidden:     hidden,
+		RecentLogs: logs,
+	})
+}
+
+type adminAuthorInspect struct {
+	ID                  int64          `json:"id"`
+	Handle              string         `json:"handle"`
+	DisplayName         string         `json:"display_name"`
+	Bio                 string         `json:"bio"`
+	Avatar              string         `json:"avatar"`
+	CreatedAt           string         `json:"created_at"`
+	MutedUntil          string         `json:"muted_until"`
+	SuspendedAt         string         `json:"suspended_at"`
+	HandleResetRequired bool           `json:"handle_reset_required"`
+	HandleResetFrom     string         `json:"handle_reset_from"`
+	Recent12mLevel      int            `json:"recent_12m_level"`
+	AutoRule1To3        string         `json:"auto_rule_1_3"`
+	AutoRule4To9        string         `json:"auto_rule_4_9"`
+	AutoRule10To15      string         `json:"auto_rule_10_15"`
+	Logs                []adminLogItem `json:"logs"`
+}
+
+func loadAuthorInspect(db *sql.DB, uid int64) (*adminAuthorInspect, error) {
+	if uid <= 0 {
+		return nil, nil
+	}
+	var a adminAuthorInspect
+	var muted, suspended sql.NullString
+	var resetReq int
+	err := db.QueryRow(`SELECT id, handle, display_name, bio, avatar, created_at, muted_until, suspended_at, handle_reset_required, handle_reset_from
+		FROM users WHERE id = ?`, uid).
+		Scan(&a.ID, &a.Handle, &a.DisplayName, &a.Bio, &a.Avatar, &a.CreatedAt, &muted, &suspended, &resetReq, &a.HandleResetFrom)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	a.MutedUntil = muted.String
+	a.SuspendedAt = suspended.String
+	a.HandleResetRequired = resetReq != 0
+
+	tx, err := db.Begin()
+	if err == nil {
+		lvl, _, _ := recentViolationStateTx(tx, uid, time.Now().UTC(), 0)
+		_ = tx.Rollback()
+		a.Recent12mLevel = lvl
+	}
+	a.AutoRule1To3 = violationLadder[min(max(a.Recent12mLevel, 0), len(violationLadder)-1)].action
+	a.AutoRule4To9 = violationLadder[min(max(a.Recent12mLevel, 3), len(violationLadder)-1)].action
+	a.AutoRule10To15 = "suspend"
+
+	a.Logs = []adminLogItem{}
+	rows, err := db.Query(`SELECT id, case_code, COALESCE(target_post_id, 0), board_name, rule, action, summary, appeal_status, created_at
+		FROM moderation_logs WHERE target_user_id = ? ORDER BY id DESC LIMIT 15`, uid)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var l adminLogItem
+		l.Handle = a.Handle
+		if err := rows.Scan(&l.ID, &l.CaseCode, &l.TargetPostID, &l.BoardName, &l.Rule, &l.Action, &l.Summary, &l.AppealStatus, &l.CreatedAt); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		a.Logs = append(a.Logs, l)
+	}
+	rows.Close()
+	return &a, nil
+}
+
+type adminPostTarget struct {
+	Exists         bool     `json:"exists"`
+	ID             int64    `json:"id"`
+	ParentID       int64    `json:"parent_id"`
+	ParentTitle    string   `json:"parent_title"`
+	Board          string   `json:"board"`
+	Title          string   `json:"title"`
+	Body           string   `json:"body"`
+	Photos         []string `json:"photos"`
+	CreatedAt      string   `json:"created_at"`
+	EditedAt       string   `json:"edited_at"`
+	HiddenAt       string   `json:"hidden_at"`
+	RemovedAt      string   `json:"removed_at"`
+	DeletedAt      string   `json:"deleted_at"`
+	DisputeNote    string   `json:"dispute_note"`
+	AutoHideExempt bool     `json:"auto_hide_exempt"`
+}
+
+func loadPostTarget(db *sql.DB, postID int64) (*adminPostTarget, error) {
+	if postID <= 0 {
+		return nil, nil
+	}
+	var p adminPostTarget
+	var edited, hidden, removed, deleted sql.NullString
+	var exempt int
+	err := db.QueryRow(`SELECT p.id, COALESCE(p.parent_id, 0), COALESCE(b.name, ''), p.title, p.text, p.created_at, p.edited_at, p.hidden_at, p.removed_at, p.deleted_at, p.dispute_note, p.auto_hide_exempt
+		FROM forum_posts p LEFT JOIN forum_boards b ON b.id = p.board_id WHERE p.id = ?`, postID).
+		Scan(&p.ID, &p.ParentID, &p.Board, &p.Title, &p.Body, &p.CreatedAt, &edited, &hidden, &removed, &deleted, &p.DisputeNote, &exempt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &adminPostTarget{Exists: false, ID: postID, Photos: []string{}}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	p.Exists = true
+	p.EditedAt = edited.String
+	p.HiddenAt = hidden.String
+	p.RemovedAt = removed.String
+	p.DeletedAt = deleted.String
+	p.AutoHideExempt = exempt != 0
+	p.Photos = postMediaList(db, postID)
+	if p.ParentID > 0 {
+		_ = db.QueryRow(`SELECT title FROM forum_posts WHERE id = ?`, p.ParentID).Scan(&p.ParentTitle)
+	}
+	return &p, nil
+}
+
+func postMediaList(db *sql.DB, postID int64) []string {
+	out := []string{}
+	rows, err := db.Query(`SELECT name FROM media WHERE post_id = ? ORDER BY position`, postID)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if rows.Scan(&name) == nil && name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func collectHoldMedia(raw string, add func(string)) {
+	var snap map[string]any
+	if json.Unmarshal([]byte(raw), &snap) != nil {
+		return
+	}
+	for _, m := range extractSnapMedia(snap) {
+		add(m)
+	}
+	for _, k := range []string{"post", "user", "target"} {
+		if sub, ok := snap[k].(map[string]any); ok {
+			for _, m := range extractSnapMedia(sub) {
+				add(m)
+			}
+		}
+	}
+}
+
+func adminInspectReport(db *sql.DB, id int64, out io.Writer) error {
+	var kind, reason, note, snapshot, createdAt, outcome, authorHandle, reporterHandle string
+	var targetID int64
+	var authorID, reporterID sql.NullInt64
+	var resolvedAt sql.NullString
+	err := db.QueryRow(`SELECT r.kind, r.target_id, r.reason, r.note, r.snapshot, r.created_at, r.resolved_at, r.outcome,
+		r.author_id, r.reporter_id, COALESCE(u.handle, ''), COALESCE(x.handle, '')
+		FROM reports r
+		LEFT JOIN users u ON u.id = r.author_id
+		LEFT JOIN users x ON x.id = r.reporter_id
+		WHERE r.id = ?`, id).
+		Scan(&kind, &targetID, &reason, &note, &snapshot, &createdAt, &resolvedAt, &outcome, &authorID, &reporterID, &authorHandle, &reporterHandle)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("找不到檢舉 #%d。", id)
+	}
+	if err != nil {
+		return err
+	}
+
+	type coReport struct {
+		ID             int64  `json:"id"`
+		ReporterHandle string `json:"reporter_handle"`
+		Reason         string `json:"reason"`
+		Urgent         bool   `json:"urgent"`
+		Note           string `json:"note"`
+		CreatedAt      string `json:"created_at"`
+		ResolvedAt     string `json:"resolved_at"`
+		Outcome        string `json:"outcome"`
+	}
+	coReports := []coReport{}
+	rows, err := db.Query(`SELECT r.id, COALESCE(x.handle, ''), r.reason, r.note, r.created_at, r.resolved_at, r.outcome
+		FROM reports r LEFT JOIN users x ON x.id = r.reporter_id
+		WHERE r.kind = ? AND r.target_id = ? AND r.id != ? ORDER BY r.id`, kind, targetID, id)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var c coReport
+		var res sql.NullString
+		if err := rows.Scan(&c.ID, &c.ReporterHandle, &c.Reason, &c.Note, &c.CreatedAt, &res, &c.Outcome); err != nil {
+			rows.Close()
+			return err
+		}
+		c.Urgent = urgentReportReasons[c.Reason]
+		c.ResolvedAt = res.String
+		coReports = append(coReports, c)
+	}
+	rows.Close()
+
+	media := []string{}
+	seenMedia := map[string]bool{}
+	addMedia := func(name string) {
+		if mediaName.MatchString(name) && !seenMedia[name] {
+			seenMedia[name] = true
+			media = append(media, name)
+		}
+	}
+
+	var postTarget *adminPostTarget
+	if kind == "post" || kind == "reply" {
+		postTarget, err = loadPostTarget(db, targetID)
+		if err != nil {
+			return err
+		}
+		if postTarget != nil {
+			for _, m := range postTarget.Photos {
+				addMedia(m)
+			}
+		}
+	}
+
+	author, err := loadAuthorInspect(db, authorID.Int64)
+	if err != nil {
+		return err
+	}
+	if author != nil && kind == "user" {
+		addMedia(author.Avatar)
+	}
+
+	type reporterStats struct {
+		Handle    string `json:"handle"`
+		Total     int    `json:"total"`
+		Dismissed int    `json:"dismissed"`
+		Acted     int    `json:"acted"`
+		Open      int    `json:"open"`
+	}
+	var reporter *reporterStats
+	if reporterID.Valid && reporterID.Int64 > 0 {
+		rs := &reporterStats{Handle: reporterHandle}
+		_ = db.QueryRow(`SELECT
+			count(*),
+			COALESCE(sum(CASE WHEN outcome = 'dismissed' THEN 1 ELSE 0 END), 0),
+			COALESCE(sum(CASE WHEN resolved_at IS NOT NULL AND outcome != 'dismissed' THEN 1 ELSE 0 END), 0),
+			COALESCE(sum(CASE WHEN resolved_at IS NULL THEN 1 ELSE 0 END), 0)
+			FROM reports WHERE reporter_id = ?`, reporterID.Int64).
+			Scan(&rs.Total, &rs.Dismissed, &rs.Acted, &rs.Open)
+		reporter = rs
+	}
+
+	type holdItem struct {
+		ID          int64  `json:"id"`
+		TriggerKind string `json:"trigger_kind"`
+		CreatedAt   string `json:"created_at"`
+		ExpiresAt   string `json:"expires_at"`
+		HasDedup    bool   `json:"has_dedup"`
+	}
+	holds := []holdItem{}
+	hrows, err := db.Query(`SELECT id, trigger_kind, snapshot_json, created_at, expires_at, length(COALESCE(dedup_key, X'')) > 0
+		FROM legal_holds WHERE target_kind = ? AND target_id = ? AND expires_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+		ORDER BY id DESC`, kind, targetID)
+	if err != nil {
+		return err
+	}
+	for hrows.Next() {
+		var h holdItem
+		var raw string
+		if err := hrows.Scan(&h.ID, &h.TriggerKind, &raw, &h.CreatedAt, &h.ExpiresAt, &h.HasDedup); err != nil {
+			hrows.Close()
+			return err
+		}
+		collectHoldMedia(raw, addMedia)
+		holds = append(holds, h)
+	}
+	hrows.Close()
+
+	return json.NewEncoder(out).Encode(map[string]any{
+		"report": map[string]any{
+			"id":              id,
+			"kind":            kind,
+			"target_id":       targetID,
+			"reason":          reason,
+			"urgent":          urgentReportReasons[reason],
+			"note":            note,
+			"snapshot":        snapshot,
+			"created_at":      createdAt,
+			"resolved_at":     resolvedAt.String,
+			"outcome":         outcome,
+			"author_handle":   authorHandle,
+			"reporter_handle": reporterHandle,
+		},
+		"co_reports": coReports,
+		"target":     postTarget,
+		"author":     author,
+		"reporter":   reporter,
+		"media":      media,
+		"holds":      holds,
+	})
+}
+
+func adminInspectAppeal(db *sql.DB, id int64, out io.Writer) error {
+	var logID, userID int64
+	var caseCode, handle, rule, action, summary, reason, status, decision, createdAt string
+	var targetPostID sql.NullInt64
+	var decidedAt sql.NullString
+	err := db.QueryRow(`SELECT a.log_id, a.user_id, ml.case_code, u.handle, ml.rule, ml.action, ml.summary, ml.target_post_id,
+		a.reason, a.status, a.decision, a.created_at, a.decided_at
+		FROM appeals a JOIN moderation_logs ml ON ml.id = a.log_id JOIN users u ON u.id = a.user_id WHERE a.id = ?`, id).
+		Scan(&logID, &userID, &caseCode, &handle, &rule, &action, &summary, &targetPostID, &reason, &status, &decision, &createdAt, &decidedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("找不到申訴 #%d。", id)
+	}
+	if err != nil {
+		return err
+	}
+
+	author, err := loadAuthorInspect(db, userID)
+	if err != nil {
+		return err
+	}
+
+	media := []string{}
+	seenMedia := map[string]bool{}
+	addMedia := func(name string) {
+		if mediaName.MatchString(name) && !seenMedia[name] {
+			seenMedia[name] = true
+			media = append(media, name)
+		}
+	}
+
+	var postTarget *adminPostTarget
+	if targetPostID.Valid && targetPostID.Int64 > 0 {
+		postTarget, err = loadPostTarget(db, targetPostID.Int64)
+		if err != nil {
+			return err
+		}
+		if postTarget != nil {
+			for _, m := range postTarget.Photos {
+				addMedia(m)
+			}
+		}
+	}
+
+	var holdSnap any
+	var snapRaw string
+	if db.QueryRow(`SELECT snapshot_json FROM legal_holds WHERE trigger_kind = 'moderation' AND trigger_id = ? ORDER BY id DESC LIMIT 1`, logID).Scan(&snapRaw) == nil && snapRaw != "" {
+		collectHoldMedia(snapRaw, addMedia)
+		var parsed map[string]any
+		if json.Unmarshal([]byte(snapRaw), &parsed) == nil {
+			// 移除敏感識別欄位，儀表板複核申訴不需要看到雜湊與 IP
+			delete(parsed, "dedup_hex")
+			delete(parsed, "device_tokens")
+			delete(parsed, "write_ips")
+			holdSnap = parsed
+		}
+	}
+
+	return json.NewEncoder(out).Encode(map[string]any{
+		"appeal": map[string]any{
+			"id":             id,
+			"log_id":         logID,
+			"case_code":      caseCode,
+			"handle":         handle,
+			"rule":           rule,
+			"action":         action,
+			"summary":        summary,
+			"target_post_id": targetPostID.Int64,
+			"reason":         reason,
+			"status":         status,
+			"decision":       decision,
+			"created_at":     createdAt,
+			"decided_at":     decidedAt.String,
+		},
+		"author":   author,
+		"target":   postTarget,
+		"snapshot": holdSnap,
+		"media":    media,
+	})
+}
+
+func adminInspectUser(db *sql.DB, rawHandle string, out io.Writer) error {
+	h := strings.ToLower(strings.TrimPrefix(rawHandle, "@"))
+	var uid int64
+	err := db.QueryRow(`SELECT id FROM users WHERE handle = ? OR (handle_reset_required = 1 AND handle_reset_from = ?)`, h, h).Scan(&uid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("找不到 @%s。", h)
+	}
+	if err != nil {
+		return err
+	}
+	author, err := loadAuthorInspect(db, uid)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(author)
 }

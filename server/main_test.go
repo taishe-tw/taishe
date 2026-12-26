@@ -93,11 +93,12 @@ func sharedCSCA(t *testing.T) (*x509.Certificate, *rsa.PrivateKey, string) {
 func testServer(t *testing.T, c caps) (*httptest.Server, *sql.DB) {
 	t.Helper()
 	_, _, cscaPath := sharedCSCA(t)
+	verifyKey := bytes.Repeat([]byte{7}, 32)
 	t.Setenv("TAISHE_CSCA", cscaPath)
-	t.Setenv("TAISHE_VERIFY_KEY", hex.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	t.Setenv("TAISHE_VERIFY_KEY", hex.EncodeToString(verifyKey))
 	t.Setenv("TAISHE_MEDIA", t.TempDir())
 	db := openDB(filepath.Join(t.TempDir(), "test.db"))
-	srv := httptest.NewServer(routes(t.Context(), db, c))
+	srv := httptest.NewServer(routes(t.Context(), db, c, verifyKey))
 	t.Cleanup(func() { srv.Close(); db.Close() })
 	return srv, db
 }
@@ -1397,13 +1398,14 @@ func TestAdminScriptSnapshotsAndPushOutbox(t *testing.T) {
 	t.Setenv("TAISHE_APNS_SANDBOX", apnsMock.URL)
 
 	_, _, cscaPath := sharedCSCA(t)
+	verifyKey := bytes.Repeat([]byte{7}, 32)
 	t.Setenv("TAISHE_CSCA", cscaPath)
-	t.Setenv("TAISHE_VERIFY_KEY", hex.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	t.Setenv("TAISHE_VERIFY_KEY", hex.EncodeToString(verifyKey))
 	t.Setenv("TAISHE_MEDIA", t.TempDir())
 	dbPath := filepath.Join(t.TempDir(), "admin.db")
 	db := openDB(dbPath)
 	defer db.Close()
-	srv := httptest.NewServer(routes(t.Context(), db, loose))
+	srv := httptest.NewServer(routes(t.Context(), db, loose, verifyKey))
 	defer srv.Close()
 
 	amy, _ := signUp(t, srv, "adm_amy")
@@ -1984,13 +1986,14 @@ func TestSecurityGuardsEditsHeldMediaPNGAndMentions(t *testing.T) {
 
 func TestPlatformResetHandle(t *testing.T) {
 	_, _, cscaPath := sharedCSCA(t)
+	verifyKey := bytes.Repeat([]byte{7}, 32)
 	t.Setenv("TAISHE_CSCA", cscaPath)
-	t.Setenv("TAISHE_VERIFY_KEY", hex.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	t.Setenv("TAISHE_VERIFY_KEY", hex.EncodeToString(verifyKey))
 	t.Setenv("TAISHE_MEDIA", t.TempDir())
 	dbPath := filepath.Join(t.TempDir(), "reset_handle.db")
 	db := openDB(dbPath)
 	t.Cleanup(func() { db.Close() })
-	srv := httptest.NewServer(routes(t.Context(), db, loose))
+	srv := httptest.NewServer(routes(t.Context(), db, loose, verifyKey))
 	t.Cleanup(srv.Close)
 
 	// 建立假冒帳號與另一正常帳號
@@ -2149,16 +2152,37 @@ func TestUrgentSafetyControlsWriteIPAndFrozenMedia(t *testing.T) {
 		t.Fatalf("reads and likes must never write write_ips: before=%d after=%d", ipCountBefore, ipCountAfterRead)
 	}
 
-	// 2. 一般檢舉（spam）不凍結 dedup_hex / device_tokens / write_ips，也不觸發 SNS 告警
+	// 2. 一般檢舉（spam）不凍結 dedup_hex / device_tokens / write_ips；發送節流 SNS 提醒（10 分鐘內第 2 則一般檢舉不重複寄信）
 	_, normalPost := request(t, "POST", srv.URL+"/api/forum/posts", bad, map[string]any{"board_id": 3, "title": "一般洗版文"})
 	normalPID := int64(normalPost["id"].(float64))
 	if code, _ := request(t, "POST", srv.URL+"/api/reports", r1, map[string]any{"kind": "post", "id": normalPID, "reason": "spam"}); code != 204 {
 		t.Fatalf("normal report: %d", code)
 	}
+	if code, _ := request(t, "POST", srv.URL+"/api/reports", r2, map[string]any{"kind": "post", "id": normalPID, "reason": "wrong_board"}); code != 204 {
+		t.Fatalf("second normal report: %d", code)
+	}
 	var normalSnap string
-	_ = db.QueryRow(`SELECT snapshot_json FROM legal_holds WHERE target_id = ? ORDER BY id DESC LIMIT 1`, normalPID).Scan(&normalSnap)
-	if strings.Contains(normalSnap, "dedup_hex") || strings.Contains(normalSnap, "device_tokens") || strings.Contains(normalSnap, "write_ips") {
-		t.Fatalf("normal report must NOT freeze dedup_hex/device_tokens/write_ips: %s", normalSnap)
+	var normalDedup []byte
+	_ = db.QueryRow(`SELECT snapshot_json, dedup_key FROM legal_holds WHERE target_id = ? ORDER BY id DESC LIMIT 1`, normalPID).Scan(&normalSnap, &normalDedup)
+	if len(normalDedup) != 0 || strings.Contains(normalSnap, "dedup_hex") || strings.Contains(normalSnap, "device_tokens") || strings.Contains(normalSnap, "write_ips") {
+		t.Fatalf("normal report must NOT freeze dedup_key/device_tokens/write_ips: dedupLen=%d snap=%s", len(normalDedup), normalSnap)
+	}
+	deadlineNormal := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadlineNormal) {
+		snsMu.Lock()
+		n := len(snsMsgs)
+		snsMu.Unlock()
+		if n >= 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(80 * time.Millisecond)
+	snsMu.Lock()
+	normalSNSCount := len(snsMsgs)
+	snsMu.Unlock()
+	if normalSNSCount != 1 {
+		t.Fatalf("expected exactly 1 throttled SNS alert for 2 normal reports, got %d", normalSNSCount)
 	}
 
 	// 3. 重大安全檢舉（第 1、2 人不自動隱藏；第 3 人自動暫時隱藏審核中並通知作者；第 4 人不重複發通知），且發送不含內文與帳號的 SNS 告警
@@ -2166,9 +2190,10 @@ func TestUrgentSafetyControlsWriteIPAndFrozenMedia(t *testing.T) {
 		t.Fatalf("urgent report 1: %d", code)
 	}
 	var urgentSnap string
-	_ = db.QueryRow(`SELECT snapshot_json FROM legal_holds WHERE target_id = ? ORDER BY id DESC LIMIT 1`, pid).Scan(&urgentSnap)
-	if !strings.Contains(urgentSnap, "dedup_hex") || !strings.Contains(urgentSnap, devTok) || !strings.Contains(urgentSnap, "write_ips") || !strings.Contains(urgentSnap, photo) {
-		t.Fatalf("urgent report hold must freeze dedup_hex, device_tokens and write_ips (post + media): %s", urgentSnap)
+	var urgentDedup []byte
+	_ = db.QueryRow(`SELECT snapshot_json, dedup_key FROM legal_holds WHERE target_id = ? ORDER BY id DESC LIMIT 1`, pid).Scan(&urgentSnap, &urgentDedup)
+	if len(urgentDedup) != 32 || strings.Contains(urgentSnap, "dedup_hex") || !strings.Contains(urgentSnap, devTok) || !strings.Contains(urgentSnap, "write_ips") || !strings.Contains(urgentSnap, photo) {
+		t.Fatalf("urgent report hold must store 32-byte dedup_key column (not JSON dedup_hex), device_tokens and write_ips: dedupLen=%d snap=%s", len(urgentDedup), urgentSnap)
 	}
 	_, pAfter1 := request(t, "GET", fmt.Sprintf("%s/api/forum/posts/%d", srv.URL, pid), r2, nil)
 	if pAfter1["state"] != "active" {
@@ -2189,13 +2214,13 @@ func TestUrgentSafetyControlsWriteIPAndFrozenMedia(t *testing.T) {
 	if hideNotifs != 1 {
 		t.Fatalf("expected 1 auto-hide notification to author, got %d", hideNotifs)
 	}
-	// 等待 3 則 SNS 告警送達並確認主旨為純 ASCII、內文不洩漏原文與帳號
+	// 等待 1 則一般檢舉＋3 則緊急檢舉 SNS 告警送達並確認主旨為純 ASCII、內文不洩漏原文與帳號
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		snsMu.Lock()
 		n := len(snsMsgs)
 		snsMu.Unlock()
-		if n >= 3 {
+		if n >= 4 {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -2203,8 +2228,8 @@ func TestUrgentSafetyControlsWriteIPAndFrozenMedia(t *testing.T) {
 	snsMu.Lock()
 	gotSNS := slices.Clone(snsMsgs)
 	snsMu.Unlock()
-	if len(gotSNS) < 3 {
-		t.Fatalf("expected >= 3 SNS alerts for urgent reports, got %d", len(gotSNS))
+	if len(gotSNS) != 4 {
+		t.Fatalf("expected 4 SNS alerts (1 throttled normal + 3 urgent), got %d", len(gotSNS))
 	}
 	foundAutoHideAlert := false
 	for _, form := range gotSNS {
@@ -2248,18 +2273,20 @@ func TestUrgentSafetyControlsWriteIPAndFrozenMedia(t *testing.T) {
 		t.Fatalf("authority hold failed: %v", err)
 	}
 	var authHoldSnap string
-	_ = db.QueryRow(`SELECT snapshot_json FROM legal_holds WHERE trigger_kind = 'authority' ORDER BY id DESC LIMIT 1`).Scan(&authHoldSnap)
-	if !strings.Contains(authHoldSnap, "dedup_hex") || !strings.Contains(authHoldSnap, devTok) || !strings.Contains(authHoldSnap, "write_ips") {
-		t.Fatalf("authority hold missing serious evidence: %s", authHoldSnap)
+	var authHoldDedup []byte
+	_ = db.QueryRow(`SELECT snapshot_json, dedup_key FROM legal_holds WHERE trigger_kind = 'authority' ORDER BY id DESC LIMIT 1`).Scan(&authHoldSnap, &authHoldDedup)
+	if len(authHoldDedup) != 32 || strings.Contains(authHoldSnap, "dedup_hex") || !strings.Contains(authHoldSnap, devTok) || !strings.Contains(authHoldSnap, "write_ips") {
+		t.Fatalf("authority hold missing serious evidence: dedupLen=%d snap=%s", len(authHoldDedup), authHoldSnap)
 	}
 	buf.Reset()
 	if err := runAdminDB(db, []string{"action", "urg_bad", "規則 10", "suspend", "私密影像永久停權"}, &buf); err != nil {
 		t.Fatalf("suspend failed: %v", err)
 	}
 	var suspSnap string
-	_ = db.QueryRow(`SELECT snapshot_json FROM legal_holds WHERE trigger_kind = 'moderation' ORDER BY id DESC LIMIT 1`).Scan(&suspSnap)
-	if !strings.Contains(suspSnap, "dedup_hex") || !strings.Contains(suspSnap, devTok) || !strings.Contains(suspSnap, "write_ips") {
-		t.Fatalf("suspend hold missing serious evidence captured before deleting devices: %s", suspSnap)
+	var suspDedup []byte
+	_ = db.QueryRow(`SELECT snapshot_json, dedup_key FROM legal_holds WHERE trigger_kind = 'moderation' ORDER BY id DESC LIMIT 1`).Scan(&suspSnap, &suspDedup)
+	if len(suspDedup) != 32 || strings.Contains(suspSnap, "dedup_hex") || !strings.Contains(suspSnap, devTok) || !strings.Contains(suspSnap, "write_ips") {
+		t.Fatalf("suspend hold missing serious evidence captured before deleting devices: dedupLen=%d snap=%s", len(suspDedup), suspSnap)
 	}
 	var devLeft int
 	_ = db.QueryRow(`SELECT count(*) FROM devices WHERE user_id = ?`, badID).Scan(&devLeft)
@@ -2749,12 +2776,13 @@ func TestLegalGovernanceFixesAndBanDeleted(t *testing.T) {
 	if err := runAdminDB(db, []string{"action", "gov_author", "規則 1", "warn", "改判洗版", "--post", strconv.FormatInt(pid2, 10), "--report", strconv.FormatInt(repID, 10)}, &buf); err != nil {
 		t.Fatalf("downgrade action: %v", err)
 	}
-	rows, _ := db.Query(`SELECT snapshot_json FROM legal_holds WHERE trigger_kind = 'report' AND target_id = ?`, pid2)
+	rows, _ := db.Query(`SELECT snapshot_json, dedup_key FROM legal_holds WHERE trigger_kind = 'report' AND target_id = ?`, pid2)
 	for rows.Next() {
 		var snap string
-		_ = rows.Scan(&snap)
-		if strings.Contains(snap, "dedup_hex") || strings.Contains(snap, "device_tokens") || strings.Contains(snap, "write_ips") {
-			t.Fatalf("downgraded report hold must strip 3 identification fields: %s", snap)
+		var dk []byte
+		_ = rows.Scan(&snap, &dk)
+		if len(dk) != 0 || strings.Contains(snap, "dedup_hex") || strings.Contains(snap, "device_tokens") || strings.Contains(snap, "write_ips") {
+			t.Fatalf("downgraded report hold must strip 3 identification fields: dedupLen=%d snap=%s", len(dk), snap)
 		}
 	}
 	rows.Close()
@@ -2773,9 +2801,10 @@ func TestLegalGovernanceFixesAndBanDeleted(t *testing.T) {
 		t.Fatalf("illegal report must NOT trigger 3-reporter auto-hide")
 	}
 	var illSnap string
-	_ = db.QueryRow(`SELECT snapshot_json FROM legal_holds WHERE trigger_kind = 'report' AND target_id = ? ORDER BY id DESC LIMIT 1`, pid3).Scan(&illSnap)
-	if !strings.Contains(illSnap, "dedup_hex") || !strings.Contains(illSnap, "write_ips") {
-		t.Fatalf("illegal report must freeze dedup_hex and write_ips: %s", illSnap)
+	var illDedup []byte
+	_ = db.QueryRow(`SELECT snapshot_json, dedup_key FROM legal_holds WHERE trigger_kind = 'report' AND target_id = ? ORDER BY id DESC LIMIT 1`, pid3).Scan(&illSnap, &illDedup)
+	if len(illDedup) != 32 || strings.Contains(illSnap, "dedup_hex") || !strings.Contains(illSnap, "write_ips") {
+		t.Fatalf("illegal report must freeze dedup_key column and write_ips: dedupLen=%d snap=%s", len(illDedup), illSnap)
 	}
 
 	// 5. hold --trigger dispute 不凍結三項；election 預設 185 天並凍結三項；extend-hold 超過 180 天拒收
@@ -2784,9 +2813,10 @@ func TestLegalGovernanceFixesAndBanDeleted(t *testing.T) {
 		t.Fatalf("dispute hold: %v", err)
 	}
 	var dispSnap string
-	_ = db.QueryRow(`SELECT snapshot_json FROM legal_holds WHERE trigger_kind = 'dispute' ORDER BY id DESC LIMIT 1`).Scan(&dispSnap)
-	if strings.Contains(dispSnap, "dedup_hex") || strings.Contains(dispSnap, "write_ips") {
-		t.Fatalf("dispute hold must NOT freeze identification fields: %s", dispSnap)
+	var dispDedup []byte
+	_ = db.QueryRow(`SELECT snapshot_json, dedup_key FROM legal_holds WHERE trigger_kind = 'dispute' ORDER BY id DESC LIMIT 1`).Scan(&dispSnap, &dispDedup)
+	if len(dispDedup) != 0 || strings.Contains(dispSnap, "dedup_hex") || strings.Contains(dispSnap, "write_ips") {
+		t.Fatalf("dispute hold must NOT freeze identification fields: dedupLen=%d snap=%s", len(dispDedup), dispSnap)
 	}
 	buf.Reset()
 	if err := runAdminDB(db, []string{"hold", "post", strconv.FormatInt(pid3, 10), "選罷法深偽請求", "--trigger", "election"}, &buf); err != nil {
@@ -2794,11 +2824,12 @@ func TestLegalGovernanceFixesAndBanDeleted(t *testing.T) {
 	}
 	var elecID int64
 	var elecSnap, elecCreated, elecExp string
-	_ = db.QueryRow(`SELECT id, snapshot_json, created_at, expires_at FROM legal_holds WHERE trigger_kind = 'election' ORDER BY id DESC LIMIT 1`).Scan(&elecID, &elecSnap, &elecCreated, &elecExp)
+	var elecDedup []byte
+	_ = db.QueryRow(`SELECT id, snapshot_json, dedup_key, created_at, expires_at FROM legal_holds WHERE trigger_kind = 'election' ORDER BY id DESC LIMIT 1`).Scan(&elecID, &elecSnap, &elecDedup, &elecCreated, &elecExp)
 	tC, _ := time.Parse(time.RFC3339, elecCreated)
 	tE, _ := time.Parse(time.RFC3339, elecExp)
-	if tE.Sub(tC) < 184*24*time.Hour || !strings.Contains(elecSnap, "dedup_hex") {
-		t.Fatalf("election hold want >=185d + dedup_hex, got diff=%v snap=%s", tE.Sub(tC), elecSnap)
+	if tE.Sub(tC) < 184*24*time.Hour || len(elecDedup) != 32 || strings.Contains(elecSnap, "dedup_hex") {
+		t.Fatalf("election hold want >=185d + 32-byte dedup_key column, got diff=%v dedupLen=%d snap=%s", tE.Sub(tC), len(elecDedup), elecSnap)
 	}
 	if err := runAdminDB(db, []string{"extend-hold", strconv.FormatInt(elecID, 10), "181"}, &buf); err == nil {
 		t.Fatalf("extend-hold > 180 days must fail")
@@ -2812,9 +2843,10 @@ func TestLegalGovernanceFixesAndBanDeleted(t *testing.T) {
 		t.Fatalf("rule 15 suspend: %v", err)
 	}
 	var r15Snap string
-	_ = db.QueryRow(`SELECT snapshot_json FROM legal_holds WHERE trigger_kind = 'moderation' AND author_handle = 'multi_acct' ORDER BY id DESC LIMIT 1`).Scan(&r15Snap)
-	if strings.Contains(r15Snap, "dedup_hex") || strings.Contains(r15Snap, "write_ips") {
-		t.Fatalf("rule 15 suspend must NOT freeze 3 identification fields: %s", r15Snap)
+	var r15Dedup []byte
+	_ = db.QueryRow(`SELECT snapshot_json, dedup_key FROM legal_holds WHERE trigger_kind = 'moderation' AND author_handle = 'multi_acct' ORDER BY id DESC LIMIT 1`).Scan(&r15Snap, &r15Dedup)
+	if len(r15Dedup) != 0 || strings.Contains(r15Snap, "dedup_hex") || strings.Contains(r15Snap, "write_ips") {
+		t.Fatalf("rule 15 suspend must NOT freeze 3 identification fields: dedupLen=%d snap=%s", len(r15Dedup), r15Snap)
 	}
 
 	// 7. 刪帳冷卻取整到日（23:59:59Z）、未發布草稿圖清圖同步刪 write_ips、ban-deleted 永久封鎖刪帳規避者並可 revoke
@@ -3032,5 +3064,301 @@ func TestMentionSearchAndThreadAncestors(t *testing.T) {
 	deepAncs := gotDeep["ancestors"].([]any)
 	if len(deepAncs) != 101 || int64(deepAncs[0].(map[string]any)["id"].(float64)) != deepRootID {
 		t.Fatalf("deep >100 ancestors: want len 101 starting at root %d, got len %d first=%v", deepRootID, len(deepAncs), deepAncs[0])
+	}
+}
+
+func TestAdminInboxInspectAndMedia(t *testing.T) {
+	srv, db := testServer(t, loose)
+	mediaRoot := os.Getenv("TAISHE_MEDIA")
+	authorTok, _ := signUp(t, srv, "insp_author")
+	rep1Tok, _ := signUp(t, srv, "insp_rep1")
+	rep2Tok, _ := signUp(t, srv, "insp_rep2")
+
+	pic := coloredPNG(t, color.RGBA{40, 120, 200, 255})
+	code, up := upload(t, srv, authorTok, pic)
+	if code != 201 {
+		t.Fatalf("upload: %d", code)
+	}
+	photo := up["name"].(string)
+
+	_, post := request(t, "POST", srv.URL+"/api/forum/posts", authorTok, map[string]any{
+		"board_id": 3, "title": "測試待審文", "text": "附圖內容", "photos": []string{photo},
+	})
+	pid := int64(post["id"].(float64))
+
+	if code, _ := request(t, "POST", srv.URL+"/api/reports", rep1Tok, map[string]any{"kind": "post", "id": pid, "reason": "csae", "note": "緊急舉報"}); code != 204 {
+		t.Fatalf("report 1: %d", code)
+	}
+	if code, _ := request(t, "POST", srv.URL+"/api/reports", rep2Tok, map[string]any{"kind": "post", "id": pid, "reason": "spam", "note": "第二人檢舉"}); code != 204 {
+		t.Fatalf("report 2: %d", code)
+	}
+
+	// 作者事後刪文，存證照片仍須出現在 inspect-report 的 media 清單中
+	if code, _ := request(t, "DELETE", fmt.Sprintf("%s/api/forum/posts/%d", srv.URL, pid), authorTok, nil); code != 204 {
+		t.Fatalf("delete post: %d", code)
+	}
+
+	// 1. admin inbox 應列出兩則檢舉且緊急優先、open_count = 2
+	var buf bytes.Buffer
+	if err := runAdminDB(db, []string{"inbox"}, &buf); err != nil {
+		t.Fatalf("admin inbox: %v", err)
+	}
+	var inbox struct {
+		Reports []adminInboxReport `json:"reports"`
+		Appeals []adminInboxAppeal `json:"appeals"`
+		Hidden  []adminInboxHidden `json:"hidden"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &inbox); err != nil {
+		t.Fatalf("decode inbox: %v", err)
+	}
+	if len(inbox.Reports) != 2 || !inbox.Reports[0].Urgent || inbox.Reports[0].OpenCount != 2 {
+		t.Fatalf("unexpected inbox reports: %+v", inbox.Reports)
+	}
+	firstRepID := inbox.Reports[0].ID
+
+	// 2. admin inspect-report 含 co_reports、auto 預覽、檢舉人統計與凍結附圖
+	buf.Reset()
+	if err := runAdminDB(db, []string{"inspect-report", strconv.FormatInt(firstRepID, 10)}, &buf); err != nil {
+		t.Fatalf("inspect-report: %v", err)
+	}
+	var repView struct {
+		CoReports []map[string]any   `json:"co_reports"`
+		Author    adminAuthorInspect `json:"author"`
+		Reporter  map[string]any     `json:"reporter"`
+		Media     []string           `json:"media"`
+		Holds     []map[string]any   `json:"holds"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &repView); err != nil {
+		t.Fatalf("decode inspect-report: %v", err)
+	}
+	if len(repView.CoReports) != 1 || repView.Author.AutoRule1To3 != "warn" || repView.Author.AutoRule4To9 != "mute_30d" || repView.Author.AutoRule10To15 != "suspend" {
+		t.Fatalf("unexpected inspect-report view: %+v", repView)
+	}
+	if len(repView.Media) != 1 || repView.Media[0] != photo {
+		t.Fatalf("expected frozen photo %s in inspect-report media, got %v", photo, repView.Media)
+	}
+	hasDedupHold := false
+	for _, h := range repView.Holds {
+		if h["has_dedup"] == true {
+			hasDedupHold = true
+		}
+	}
+	if !hasDedupHold {
+		t.Fatalf("expected hold with has_dedup=true, got %v", repView.Holds)
+	}
+
+	// 3. 執行處置並提出申訴後，inspect-appeal 應含快照與附圖且不洩漏 dedup_hex
+	buf.Reset()
+	if err := runAdminDB(db, []string{"action", "insp_author", "規則 3", "warn", "測試警告", "--report", strconv.FormatInt(firstRepID, 10)}, &buf); err != nil {
+		t.Fatalf("admin action: %v", err)
+	}
+	var logID int64
+	_ = db.QueryRow(`SELECT id FROM moderation_logs ORDER BY id DESC LIMIT 1`).Scan(&logID)
+	code, apRes := request(t, "POST", srv.URL+"/api/appeals", authorTok, map[string]any{"log_id": logID, "reason": "請複核"})
+	if code != 201 {
+		t.Fatalf("submit appeal: %d", code)
+	}
+	aid := int64(apRes["id"].(float64))
+	buf.Reset()
+	if err := runAdminDB(db, []string{"inspect-appeal", strconv.FormatInt(aid, 10)}, &buf); err != nil {
+		t.Fatalf("inspect-appeal: %v", err)
+	}
+	if strings.Contains(buf.String(), "dedup_hex") {
+		t.Fatalf("inspect-appeal must not expose dedup_hex: %s", buf.String())
+	}
+
+	// 4. admin inspect-user
+	buf.Reset()
+	if err := runAdminDB(db, []string{"inspect-user", "@insp_author"}, &buf); err != nil {
+		t.Fatalf("inspect-user: %v", err)
+	}
+	var uView adminAuthorInspect
+	if err := json.Unmarshal(buf.Bytes(), &uView); err != nil || uView.Handle != "insp_author" || len(uView.Logs) != 1 {
+		t.Fatalf("unexpected inspect-user: %v %+v", err, uView)
+	}
+
+	// 5. admin media：正常檔名讀回原始位元組，非法路徑一律拒收
+	buf.Reset()
+	if err := adminMedia([]string{photo, "--dir", mediaRoot}, &buf); err != nil {
+		t.Fatalf("admin media local: %v", err)
+	}
+	if buf.Len() == 0 {
+		t.Fatalf("expected non-empty media bytes")
+	}
+	if err := adminMedia([]string{"../secret.png", "--dir", mediaRoot}, &buf); err == nil {
+		t.Fatalf("expected path traversal rejection")
+	}
+
+	// 6. admin media S3 路徑
+	s3Mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" && r.URL.Path == "/media/"+photo {
+			w.Write(pic)
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer s3Mock.Close()
+	t.Setenv("TAISHE_S3", s3Mock.URL)
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	buf.Reset()
+	if err := adminMedia([]string{photo, "--bucket", "test-bucket"}, &buf); err != nil {
+		t.Fatalf("admin media s3: %v", err)
+	}
+	if !bytes.Equal(buf.Bytes(), pic) {
+		t.Fatalf("admin media s3 bytes mismatch")
+	}
+}
+
+func TestVerifyKeyAndKeycheck(t *testing.T) {
+	keyA := bytes.Repeat([]byte{7}, 32)
+	keyAHex := hex.EncodeToString(keyA)
+	keyB := bytes.Repeat([]byte{9}, 32)
+	keyBHex := hex.EncodeToString(keyB)
+
+	// 1. 固定已知答案測試向量：釘死 32-byte 解碼金鑰與 MRZ 證號／無戶籍國民正規化（此行為上線後永不可變）
+	const (
+		wantCheckHex   = "a7c6aa8c34962676e6d2fd6270f9a7286f8919841aa741c3071be8cc3ed8c114"
+		wantCitizenHex = "e573189102f6b1aa23455103723481a3e0b1b058070f357127e6744ba26ef8f2"
+		wantNWOHRHex   = "b15c80d5c036bb9ae75b513bef3358a2ca3dcec13cef661092eb4554e3cf33d5"
+	)
+	if got := dedupCheckHex(keyA); got != wantCheckHex {
+		t.Fatalf("dedupCheckHex drift: got %s want %s", got, wantCheckHex)
+	}
+	srv, db := testServer(t, loose)
+	root, rootKey, _ := sharedCSCA(t)
+	dg1Cit, sodCit := fakePassport(t, root, rootKey, "A123456789", time.Now().AddDate(5, 0, 0))
+	code, vCit := request(t, "POST", srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1Cit, "sod": sodCit, "accepted_terms": true})
+	if code != 200 {
+		t.Fatalf("verify citizen: %d %v", code, vCit)
+	}
+	code, _ = request(t, "POST", srv.URL+"/api/accounts", "", map[string]any{"ticket": vCit["ticket"], "handle": "kat_citizen", "accepted_terms": true})
+	if code != 201 {
+		t.Fatalf("create citizen: %d", code)
+	}
+	var storedCit []byte
+	if err := db.QueryRow(`SELECT dedup_key FROM users WHERE handle = 'kat_citizen'`).Scan(&storedCit); err != nil {
+		t.Fatalf("scan citizen dedup_key: %v", err)
+	}
+	if hex.EncodeToString(storedCit) != wantCitizenHex {
+		t.Fatalf("citizen dedup_key vector mismatch: got %s want %s", hex.EncodeToString(storedCit), wantCitizenHex)
+	}
+	dg1NWOHR, sodNWOHR := fakePassport(t, root, rootKey, "", time.Now().AddDate(5, 0, 0))
+	code, vNWOHR := request(t, "POST", srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1NWOHR, "sod": sodNWOHR, "accepted_terms": true})
+	if code != 200 {
+		t.Fatalf("verify nwohr: %d %v", code, vNWOHR)
+	}
+	code, _ = request(t, "POST", srv.URL+"/api/accounts", "", map[string]any{"ticket": vNWOHR["ticket"], "handle": "kat_nwohr", "accepted_terms": true})
+	if code != 201 {
+		t.Fatalf("create nwohr: %d", code)
+	}
+	var storedNWOHR []byte
+	if err := db.QueryRow(`SELECT dedup_key FROM users WHERE handle = 'kat_nwohr'`).Scan(&storedNWOHR); err != nil {
+		t.Fatalf("scan nwohr dedup_key: %v", err)
+	}
+	if hex.EncodeToString(storedNWOHR) != wantNWOHRHex {
+		t.Fatalf("nwohr dedup_key vector mismatch: got %s want %s", hex.EncodeToString(storedNWOHR), wantNWOHRHex)
+	}
+
+	// 2. loadVerifyKey 優先順序與嚴格格式驗證（拒絕缺少、過短、過長、非 hex、空 credential 檔不回退）
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	t.Setenv("TAISHE_VERIFY_KEY_FILE", "")
+	t.Setenv("TAISHE_VERIFY_KEY", "")
+	if _, err := loadVerifyKey(); err == nil {
+		t.Fatalf("expected error on missing verify key")
+	}
+	for _, bad := range []string{"abcd", strings.Repeat("7", 63), strings.Repeat("7", 65), strings.Repeat("z", 64)} {
+		t.Setenv("TAISHE_VERIFY_KEY", bad)
+		if _, err := loadVerifyKey(); err == nil {
+			t.Fatalf("expected error for invalid verify key len=%d", len(bad))
+		}
+	}
+	t.Setenv("TAISHE_VERIFY_KEY", keyAHex+"\n")
+	if got, err := loadVerifyKey(); err != nil || !bytes.Equal(got, keyA) {
+		t.Fatalf("env verify key load failed: %v", err)
+	}
+	keyFile := filepath.Join(t.TempDir(), "verify.key")
+	if err := os.WriteFile(keyFile, []byte(keyBHex+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TAISHE_VERIFY_KEY_FILE", keyFile)
+	if got, err := loadVerifyKey(); err != nil || !bytes.Equal(got, keyB) {
+		t.Fatalf("file verify key should override env: %v", err)
+	}
+	credDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(credDir, "verify-key"), []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CREDENTIALS_DIRECTORY", credDir)
+	if _, err := loadVerifyKey(); err == nil {
+		t.Fatalf("empty CREDENTIALS_DIRECTORY/verify-key must fail closed, not fall back")
+	}
+	if err := os.WriteFile(filepath.Join(credDir, "verify-key"), []byte(keyAHex+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := loadVerifyKey(); err != nil || !bytes.Equal(got, keyA) {
+		t.Fatalf("CREDENTIALS_DIRECTORY/verify-key should take highest priority: %v", err)
+	}
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	t.Setenv("TAISHE_VERIFY_KEY_FILE", "")
+
+	// 3. keycheck init / verify / db 與開機 fail-closed
+	freshPath := filepath.Join(t.TempDir(), "fresh.db")
+	freshDB := openDB(freshPath)
+	defer freshDB.Close()
+
+	// 未初始化前：verifyDBKey 必敗，adminKeycheckDB 唯讀回空
+	if err := verifyDBKey(freshDB, keyA); err == nil {
+		t.Fatalf("uninitialized DB must fail verifyDBKey")
+	}
+	var buf bytes.Buffer
+	if err := adminKeycheckDB(freshPath, &buf); err != nil || buf.Len() != 0 {
+		t.Fatalf("adminKeycheckDB on uninitialized DB: err=%v out=%q", err, buf.String())
+	}
+
+	// 空庫 init 成功且可重複冪等執行
+	t.Setenv("TAISHE_VERIFY_KEY", keyAHex)
+	buf.Reset()
+	if err := runAdminDB(freshDB, []string{"keycheck", "init"}, &buf); err != nil {
+		t.Fatalf("keycheck init empty DB: %v", err)
+	}
+	if strings.TrimSpace(buf.String()) != wantCheckHex {
+		t.Fatalf("keycheck init output mismatch: %q", buf.String())
+	}
+	buf.Reset()
+	if err := runAdminDB(freshDB, []string{"keycheck", "init"}, &buf); err != nil {
+		t.Fatalf("idempotent keycheck init failed: %v", err)
+	}
+	buf.Reset()
+	if err := adminKeycheckDB(freshPath, &buf); err != nil || strings.TrimSpace(buf.String()) != wantCheckHex {
+		t.Fatalf("adminKeycheckDB after init: err=%v out=%q", err, buf.String())
+	}
+	if err := verifyDBKey(freshDB, keyA); err != nil {
+		t.Fatalf("verifyDBKey with matching key failed: %v", err)
+	}
+
+	// 錯誤金鑰：verifyDBKey 必敗，即使加 --force 也絕不覆寫既有 meta.dedup_check
+	if err := verifyDBKey(freshDB, keyB); err == nil {
+		t.Fatalf("verifyDBKey with wrong key must fail")
+	}
+	t.Setenv("TAISHE_VERIFY_KEY", keyBHex)
+	buf.Reset()
+	if err := runAdminDB(freshDB, []string{"keycheck", "init", "--force"}, &buf); err == nil {
+		t.Fatalf("keycheck init --force must refuse to overwrite mismatched meta.dedup_check")
+	}
+
+	// 非空庫初次初始化：沒加 --force 必拒，加了 --force 才寫入
+	t.Setenv("TAISHE_VERIFY_KEY", keyAHex)
+	buf.Reset()
+	if err := runAdminDB(db, []string{"keycheck", "init"}, &buf); err == nil {
+		t.Fatalf("keycheck init on non-empty DB without --force must fail")
+	}
+	buf.Reset()
+	if err := runAdminDB(db, []string{"keycheck", "init", "--force"}, &buf); err != nil {
+		t.Fatalf("keycheck init --force on non-empty DB failed: %v", err)
+	}
+	buf.Reset()
+	if err := runAdminDB(db, []string{"keycheck", "verify"}, &buf); err != nil {
+		t.Fatalf("keycheck verify after init failed: %v", err)
 	}
 }

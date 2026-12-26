@@ -10,8 +10,9 @@
 ## 本機執行
 
 ```sh
-cd server && TAISHE_VERIFY_KEY=$(openssl rand -hex 32) go run .  # API (:8091)
-cd site && go run .                                              # 官網 (127.0.0.1:8090)
+cd server && export TAISHE_VERIFY_KEY=$(openssl rand -hex 32)
+go run . admin --db taishe.db keycheck init && go run .  # API (:8091)
+cd site && go run .                                      # 官網 (127.0.0.1:8090)
 ```
 
 iOS App 用 Xcode 開啟 `ios/Taishe.xcodeproj`；測試與設定見 [docs/development.md](docs/development.md)。
