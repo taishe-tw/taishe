@@ -148,7 +148,7 @@ func TestSiteRoutesAndSecurity(t *testing.T) {
 		}
 		if tc.path == "/robots.txt" {
 			body := rec.Body.String()
-			if !strings.Contains(body, "User-agent: GPTBot") || !strings.Contains(body, "Disallow: /p/") || !strings.Contains(body, "Sitemap:") {
+			if !strings.Contains(body, "User-agent: GPTBot") || !strings.Contains(body, "User-agent: facebookexternalhit") || !strings.Contains(body, "User-agent: Line") || !strings.Contains(body, "Disallow: /p/") || !strings.Contains(body, "Sitemap:") {
 				t.Fatalf("robots.txt unexpected content: %s", body)
 			}
 		}

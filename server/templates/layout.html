@@ -14,7 +14,10 @@
 <meta property="og:description" content="{{.MetaDesc}}">
 {{with .Canonical}}<meta property="og:url" content="{{.}}">
 {{end}}{{with .OGImage}}<meta property="og:image" content="{{.}}">
-{{end}}<meta name="twitter:card" content="summary_large_image">
+{{if and $.OGImageWidth $.OGImageHeight}}<meta property="og:image:width" content="{{$.OGImageWidth}}">
+<meta property="og:image:height" content="{{$.OGImageHeight}}">
+{{end}}{{with $.OGImageType}}<meta property="og:image:type" content="{{.}}">
+{{end}}{{end}}<meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#121214" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/favicon.ico" sizes="any">

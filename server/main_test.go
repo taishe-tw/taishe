@@ -894,7 +894,7 @@ func TestAntiSpamAndWebLog(t *testing.T) {
 		return body
 	}
 	home := checkPage("/hot")
-	if strings.Contains(home, "站務公告 <script>") || !strings.Contains(home, "&lt;script&gt;") || !strings.Contains(home, webNoticeScript) || !strings.Contains(home, `class="web-notice"`) || !strings.Contains(home, `data-close-notice`) || strings.Contains(home, "top-cta-hint") || !strings.Contains(home, `popovertarget="range-menu"`) || !strings.Contains(home, `aria-label="愛心"`) || !strings.Contains(home, `/b/taishe`) || !strings.Contains(home, `/b/icon/taishe.webp`) || !strings.Contains(home, `/p/`+pcode) || !strings.Contains(home, `https://xn--kpr018f.tw/hot`) || !strings.Contains(home, `popovertarget="nav-menu"`) || !strings.Contains(home, `class="like" popovertarget="get-app"`) || !strings.Contains(home, `class="top-link" href="/about"`) || !strings.Contains(home, `href="/guide"`) || !strings.Contains(home, `<a href="/rules">`) || !strings.Contains(home, `<a href="/open">`) || !strings.Contains(home, `class="top-link wide-only" href="/contact"`) || !strings.Contains(home, `class="app-cta"`) || strings.Contains(home, "<footer>") {
+	if strings.Contains(home, "站務公告 <script>") || !strings.Contains(home, "&lt;script&gt;") || !strings.Contains(home, webNoticeScript) || !strings.Contains(home, `class="web-notice"`) || !strings.Contains(home, `data-close-notice`) || strings.Contains(home, "top-cta-hint") || !strings.Contains(home, `popovertarget="range-menu"`) || !strings.Contains(home, `aria-label="愛心"`) || !strings.Contains(home, `/b/taishe`) || !strings.Contains(home, `/b/icon/taishe.webp`) || !strings.Contains(home, `/p/`+pcode) || !strings.Contains(home, `https://xn--kpr018f.tw/hot`) || !strings.Contains(home, `property="og:image:width" content="1200"`) || !strings.Contains(home, `property="og:image:height" content="630"`) || !strings.Contains(home, `property="og:image:type" content="image/jpeg"`) || !strings.Contains(home, `popovertarget="nav-menu"`) || !strings.Contains(home, `class="like" popovertarget="get-app"`) || !strings.Contains(home, `class="top-link" href="/about"`) || !strings.Contains(home, `href="/guide"`) || !strings.Contains(home, `<a href="/rules">`) || !strings.Contains(home, `<a href="/open">`) || !strings.Contains(home, `class="top-link wide-only" href="/contact"`) || !strings.Contains(home, `class="app-cta"`) || strings.Contains(home, "<footer>") {
 		t.Fatalf("web home check failed")
 	}
 	boardFiltered := checkPage("/b/taishe?sort=likes&window=24h")
@@ -906,9 +906,25 @@ func TestAntiSpamAndWebLog(t *testing.T) {
 		t.Fatalf("web board filtered empty message wrong")
 	}
 	postPage := checkPage("/p/" + pcode)
-	if !strings.Contains(postPage, "站務公告") || !strings.Contains(postPage, `property="og:type" content="article"`) || !strings.Contains(postPage, `https://xn--kpr018f.tw/p/`+pcode) {
-		t.Fatalf("web post missing title or og:type")
+	if !strings.Contains(postPage, "站務公告") || !strings.Contains(postPage, `property="og:type" content="article"`) || !strings.Contains(postPage, `https://xn--kpr018f.tw/p/`+pcode) || !strings.Contains(postPage, `property="og:image" content="https://xn--kpr018f.tw/og.jpg"`) || !strings.Contains(postPage, `property="og:image:width" content="1200"`) {
+		t.Fatalf("web post missing title or og metadata")
 	}
+	// 過小的附圖應退回公版圖，達 200x200 以上則輸出該附圖與實際尺寸
+	if _, err := db.Exec(`INSERT INTO media (name, owner_id, post_id, position, width, height, created_at) VALUES ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png', 1, ?, 0, 100, 100, ?)`, pid, now()); err != nil {
+		t.Fatalf("insert tiny media: %v", err)
+	}
+	tinyPhotoPage := checkPage("/p/" + pcode)
+	if !strings.Contains(tinyPhotoPage, `property="og:image" content="https://xn--kpr018f.tw/og.jpg"`) {
+		t.Fatalf("tiny photo should fall back to og.jpg")
+	}
+	if _, err := db.Exec(`INSERT INTO media (name, owner_id, post_id, position, width, height, created_at) VALUES ('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png', 1, ?, 1, 800, 600, ?)`, pid, now()); err != nil {
+		t.Fatalf("insert media: %v", err)
+	}
+	photoPostPage := checkPage("/p/" + pcode)
+	if !strings.Contains(photoPostPage, `property="og:image" content="https://xn--kpr018f.tw/api/media/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png"`) || !strings.Contains(photoPostPage, `property="og:image:width" content="800"`) || !strings.Contains(photoPostPage, `property="og:image:height" content="600"`) || !strings.Contains(photoPostPage, `property="og:image:type" content="image/png"`) {
+		t.Fatalf("photo post missing media og:image metadata")
+	}
+	_, _ = db.Exec(`DELETE FROM media WHERE post_id = ?`, pid)
 	if !strings.Contains(postPage, `href="https://example.com/news?a=1&amp;b="`) || !strings.Contains(postPage, `href="/b/taishe"`) || !strings.Contains(postPage, `href="/@web_ben">@web_ben</a>`) || strings.Contains(postPage, `<x>`) {
 		t.Fatalf("web post linkify failed")
 	}
@@ -1938,13 +1954,17 @@ func TestSecurityGuardsEditsHeldMediaPNGAndMentions(t *testing.T) {
 		t.Fatalf("current session should stay valid: %d", code)
 	}
 
-	// 驗證 S3 presigned link 簽章格式與 APNs AES-GCM 解密往返
+	// 驗證 S3 presigned link 簽章格式（含 GET 與 HEAD 分開簽名）與 APNs AES-GCM 解密往返
 	t.Setenv("AWS_ACCESS_KEY_ID", "AKIAEXAMPLE")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret-key")
 	b := &bucket{region: "ap-east-2", endpoint: "https://taishe-media.s3.ap-east-2.amazonaws.com"}
-	signedURL, err := b.link("0123456789abcdef0123456789abcdef.jpg", 5*time.Minute)
-	if err != nil || !strings.Contains(signedURL, "X-Amz-Signature=") || !strings.Contains(signedURL, "/media/0123456789abcdef0123456789abcdef.jpg?") {
-		t.Fatalf("s3 presign failed: %v %q", err, signedURL)
+	signedGet, err := b.link(http.MethodGet, "0123456789abcdef0123456789abcdef.jpg", 5*time.Minute)
+	if err != nil || !strings.Contains(signedGet, "X-Amz-Signature=") || !strings.Contains(signedGet, "/media/0123456789abcdef0123456789abcdef.jpg?") {
+		t.Fatalf("s3 GET presign failed: %v %q", err, signedGet)
+	}
+	signedHead, err := b.link(http.MethodHead, "0123456789abcdef0123456789abcdef.jpg", 5*time.Minute)
+	if err != nil || !strings.Contains(signedHead, "X-Amz-Signature=") || signedHead == signedGet {
+		t.Fatalf("s3 HEAD presign failed or reused GET signature: %v %q", err, signedHead)
 	}
 	var gotPayload []byte
 	apnsDone := make(chan struct{}, 1)

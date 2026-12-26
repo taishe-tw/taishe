@@ -4861,7 +4861,7 @@ func (s *server) serveMedia(w http.ResponseWriter, r *http.Request, user int64) 
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		http.ServeFile(w, r, filepath.Join(mediaDir(), name))
 	} else {
-		link, err := s.media.link(name, 5*time.Minute)
+		link, err := s.media.link(r.Method, name, 5*time.Minute)
 		if err != nil {
 			log.Printf("sign media link: %v", err)
 			writeError(w, http.StatusInternalServerError, "無法讀取這張圖片，請稍後再試。")
@@ -4978,7 +4978,7 @@ func (b *bucket) send(method, name, contentType string, body []byte) error {
 }
 
 func (b *bucket) get(name string) ([]byte, error) {
-	target, err := b.link(name, time.Minute)
+	target, err := b.link(http.MethodGet, name, time.Minute)
 	if err != nil {
 		return nil, err
 	}
@@ -5205,7 +5205,10 @@ func stripPNGMetadata(b []byte) ([]byte, bool) {
 	return nil, false
 }
 
-func (b *bucket) link(name string, ttl time.Duration) (string, error) {
+func (b *bucket) link(method, name string, ttl time.Duration) (string, error) {
+	if method != http.MethodHead {
+		method = http.MethodGet
+	}
 	keys, err := b.credentials()
 	if err != nil {
 		return "", err
@@ -5225,7 +5228,7 @@ func (b *bucket) link(name string, ttl time.Duration) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	canonical := "GET\n/media/" + name + "\n" + query + "\nhost:" + endpoint.Host + "\n\nhost\nUNSIGNED-PAYLOAD"
+	canonical := method + "\n/media/" + name + "\n" + query + "\nhost:" + endpoint.Host + "\n\nhost\nUNSIGNED-PAYLOAD"
 	return b.endpoint + "/media/" + name + "?" + query + "&X-Amz-Signature=" + signature(keys, at, b.region, "s3", canonical), nil
 }
 
@@ -5614,6 +5617,9 @@ type webView struct {
 	OGTitle        string
 	MetaDesc       string
 	OGImage        string
+	OGImageWidth   int
+	OGImageHeight  int
+	OGImageType    string
 	Canonical      string
 	Boards         []forumBoard
 	BoardNames     map[int64]string
@@ -6084,8 +6090,19 @@ func (s *server) webPost(w http.ResponseWriter, r *http.Request) {
 		} else {
 			v.MetaDesc = "台社公開討論。"
 		}
-		if len(p.Photos) > 0 {
-			v.OGImage = siteOrigin + "/api/media/" + p.Photos[0].Name
+		// 通訊軟體預覽圖有最小尺寸門檻（Meta 為 200x200），過小時退回公版圖
+		for _, ph := range p.Photos {
+			if ph.Width >= 200 && ph.Height >= 200 {
+				v.OGImage = siteOrigin + "/api/media/" + ph.Name
+				v.OGImageWidth = ph.Width
+				v.OGImageHeight = ph.Height
+				if strings.HasSuffix(ph.Name, ".png") {
+					v.OGImageType = "image/png"
+				} else {
+					v.OGImageType = "image/jpeg"
+				}
+				break
+			}
 		}
 		if p.EditedAt != nil {
 			if rows, err := s.db.Query(`SELECT id, title, text, media_changed, edited_at FROM forum_edits WHERE post_id = ? ORDER BY id DESC LIMIT 100`, id); err == nil {
@@ -6434,20 +6451,33 @@ func (s *server) webUser(w http.ResponseWriter, r *http.Request) {
 	if metaDesc == "" {
 		metaDesc = title + " 在台社的公開發言紀錄。"
 	}
-	ogImg := ""
+	var ogImg, ogType string
+	var ogW, ogH int
 	if avatar != "" {
-		ogImg = siteOrigin + "/api/media/" + avatar
+		var w, h int
+		if s.db.QueryRow(`SELECT width, height FROM media WHERE name = ?`, avatar).Scan(&w, &h) == nil && w >= 200 && h >= 200 {
+			ogImg = siteOrigin + "/api/media/" + avatar
+			ogW, ogH = w, h
+			if strings.HasSuffix(avatar, ".png") {
+				ogType = "image/png"
+			} else {
+				ogType = "image/jpeg"
+			}
+		}
 	}
 	empty := "還沒有發表過貼文"
 	if tab == "replies" {
 		empty = "還沒有留言紀錄"
 	}
 	s.render(w, r, webUser, http.StatusOK, webView{
-		Title:    title,
-		OGType:   "profile",
-		OGTitle:  title + "｜台社",
-		MetaDesc: metaDesc,
-		OGImage:  ogImg,
+		Title:         title,
+		OGType:        "profile",
+		OGTitle:       title + "｜台社",
+		MetaDesc:      metaDesc,
+		OGImage:       ogImg,
+		OGImageWidth:  ogW,
+		OGImageHeight: ogH,
+		OGImageType:   ogType,
 		BasePath: "/@" + handle,
 		User: &webUserProfile{
 			Handle:      handle,
@@ -6514,6 +6544,9 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, page *template.T
 	}
 	if v.OGImage == "" {
 		v.OGImage = siteOrigin + "/og.jpg"
+		v.OGImageWidth = 1200
+		v.OGImageHeight = 630
+		v.OGImageType = "image/jpeg"
 	}
 	if code == http.StatusOK && v.BasePath != "" {
 		v.Canonical = siteOrigin + v.BasePath
