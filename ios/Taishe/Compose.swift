@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import PhotosUI
+import UniformTypeIdentifiers
 
 extension Session {
     func publish(board: Int, title: String, text: String, photos: [String]) async -> Post? {
@@ -53,13 +54,14 @@ extension Session {
 
 struct MediaScanConsentModifier: ViewModifier {
     @Binding var isPresented: Bool
+    var confirmTitle = "同意並選擇圖片"
     let onAgree: () -> Void
     @AppStorage("mediaScanConsent") private var agreed = false
 
     func body(content: Content) -> some View {
         content.alert("圖片安全掃描說明", isPresented: $isPresented) {
             Button("不同意", role: .cancel) {}
-            Button("同意並選擇圖片") {
+            Button(confirmTitle) {
                 agreed = true
                 onAgree()
             }
@@ -70,8 +72,8 @@ struct MediaScanConsentModifier: ViewModifier {
 }
 
 extension View {
-    func mediaScanConsent(isPresented: Binding<Bool>, onAgree: @escaping () -> Void) -> some View {
-        modifier(MediaScanConsentModifier(isPresented: isPresented, onAgree: onAgree))
+    func mediaScanConsent(isPresented: Binding<Bool>, confirmTitle: String = "同意並選擇圖片", onAgree: @escaping () -> Void) -> some View {
+        modifier(MediaScanConsentModifier(isPresented: isPresented, confirmTitle: confirmTitle, onAgree: onAgree))
     }
 }
 
@@ -355,6 +357,10 @@ struct ComposePhotoStrip: View {
                             } label: {
                                 RemotePhoto(name: ph.name, width: 104, height: 104)
                                     .clipShape(.rect(cornerRadius: 10))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .strokeBorder(Color.photoBorder, lineWidth: 0.5)
+                                    }
                                     .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
@@ -416,18 +422,263 @@ struct GlassConfirmButton: View {
     }
 }
 
+struct ComposePasteBatch: Equatable {
+    let id = UUID()
+    let providers: [NSItemProvider]
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+}
+
+// 讓輸入框（UITextView / UITextField）原生「貼上」選單與 ⌘V 也接受圖片，避免跳出剪貼簿權限提示。
+private struct ImagePasteBridge: UIViewRepresentable {
+    let onPaste: ([NSItemProvider]) -> Void
+
+    final class Coordinator: NSObject, UITextPasteDelegate {
+        var onPaste: ([NSItemProvider]) -> Void
+        private let attached = NSHashTable<UIView>.weakObjects()
+        private let originals = NSMapTable<UIView, AnyObject>.weakToWeakObjects()
+        private let originalEditAttrs = NSMapTable<UITextView, NSNumber>.weakToStrongObjects()
+        private var pending: [NSItemProvider] = []
+        private var scheduled = false
+
+        private static let acceptedTypes: [String] = {
+            let config = UIPasteConfiguration(forAccepting: NSString.self)
+            config.addTypeIdentifiers(forAccepting: UIImage.self)
+            config.addAcceptableTypeIdentifiers([UTType.url.identifier, UTType.image.identifier])
+            return config.acceptableTypeIdentifiers
+        }()
+
+        init(onPaste: @escaping ([NSItemProvider]) -> Void) {
+            self.onPaste = onPaste
+        }
+
+        func attach(to control: UIView & UITextPasteConfigurationSupporting) {
+            if !attached.contains(control) {
+                attached.add(control)
+                if let existing = control.pasteDelegate, existing !== self {
+                    originals.setObject(existing, forKey: control)
+                }
+                if let tv = control as? UITextView {
+                    originalEditAttrs.setObject(NSNumber(value: tv.allowsEditingTextAttributes), forKey: tv)
+                }
+            }
+            // UITextView 在 allowsEditingTextAttributes 為 false 時不會在原生選單開放貼上圖片；
+            // 開啟後由 pasteDelegate 攔截圖片轉成附圖，文字則一律以純文字寫入。
+            if let tv = control as? UITextView, !tv.allowsEditingTextAttributes {
+                tv.allowsEditingTextAttributes = true
+            }
+            if control.pasteConfiguration?.acceptableTypeIdentifiers != Self.acceptedTypes {
+                control.pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: Self.acceptedTypes)
+            }
+            if control.pasteDelegate !== self {
+                control.pasteDelegate = self
+            }
+        }
+
+        func detach() {
+            for view in attached.allObjects {
+                if let control = view as? (UIView & UITextPasteConfigurationSupporting), control.pasteDelegate === self {
+                    control.pasteDelegate = originals.object(forKey: view) as? UITextPasteDelegate
+                    control.pasteConfiguration = nil
+                }
+                if let tv = view as? UITextView, let was = originalEditAttrs.object(forKey: tv) {
+                    tv.allowsEditingTextAttributes = was.boolValue
+                }
+            }
+            attached.removeAllObjects()
+            originals.removeAllObjects()
+            originalEditAttrs.removeAllObjects()
+        }
+
+        func textPasteConfigurationSupporting(
+            _ textPasteConfigurationSupporting: any UITextPasteConfigurationSupporting,
+            transform item: any UITextPasteItem
+        ) {
+            if item.itemProvider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                item.setNoResult()
+                pending.append(item.itemProvider)
+                if !scheduled {
+                    scheduled = true
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.scheduled = false
+                        let batch = self.pending
+                        self.pending = []
+                        if !batch.isEmpty {
+                            self.onPaste(batch)
+                        }
+                    }
+                }
+            } else if item.itemProvider.canLoadObject(ofClass: NSString.self) {
+                item.itemProvider.loadObject(ofClass: NSString.self) { object, _ in
+                    if let text = object as? String {
+                        item.setResult(string: text)
+                    } else {
+                        item.setDefaultResult()
+                    }
+                }
+            } else {
+                item.setDefaultResult()
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPaste: onPaste) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onPaste = onPaste
+        DispatchQueue.main.async {
+            attachAll(from: uiView, coordinator: context.coordinator)
+        }
+    }
+
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    private func attachAll(from view: UIView, coordinator: Coordinator) {
+        var responder: UIResponder? = view.next
+        var root: UIView?
+        while let r = responder {
+            if let vc = r as? UIViewController {
+                root = vc.view
+                break
+            }
+            responder = r.next
+        }
+        guard let root else { return }
+        var queue = [root]
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            if let tv = current as? UITextView, tv.isEditable {
+                coordinator.attach(to: tv)
+            } else if let tf = current as? UITextField {
+                coordinator.attach(to: tf)
+            }
+            queue.append(contentsOf: current.subviews)
+        }
+    }
+}
+
+// 使用原生 UIPasteControl：系統授權直接讀取剪貼簿圖片，不會跳出「想要從 XXX 貼上」確認框，
+// 且明確指定淺／深色前景與背景以符合台社的中性介面色票。
+private struct ClipboardPasteControl: UIViewRepresentable {
+    let dark: Bool
+    let onPaste: ([NSItemProvider]) -> Void
+
+    final class Target: UIView {
+        var onPaste: ([NSItemProvider]) -> Void
+        let control: UIPasteControl
+
+        init(dark: Bool, onPaste: @escaping ([NSItemProvider]) -> Void) {
+            self.onPaste = onPaste
+            let config = UIPasteControl.Configuration()
+            config.displayMode = .iconAndLabel
+            config.cornerStyle = .capsule
+            config.baseForegroundColor = dark
+                ? UIColor(red: 0xEA / 255, green: 0xEA / 255, blue: 0xEE / 255, alpha: 1)
+                : .label
+            config.baseBackgroundColor = dark
+                ? UIColor(red: 0x26 / 255, green: 0x26 / 255, blue: 0x2A / 255, alpha: 1)
+                : .secondarySystemBackground
+            control = UIPasteControl(configuration: config)
+            super.init(frame: .zero)
+            let pasteConfig = UIPasteConfiguration(forAccepting: UIImage.self)
+            pasteConfig.addAcceptableTypeIdentifiers([UTType.image.identifier])
+            self.pasteConfiguration = pasteConfig
+            control.target = self
+            control.accessibilityLabel = "貼上剪貼簿圖片"
+            control.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(control)
+            NSLayoutConstraint.activate([
+                control.topAnchor.constraint(equalTo: topAnchor),
+                control.bottomAnchor.constraint(equalTo: bottomAnchor),
+                control.leadingAnchor.constraint(equalTo: leadingAnchor),
+                control.trailingAnchor.constraint(equalTo: trailingAnchor),
+            ])
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override var intrinsicContentSize: CGSize {
+            let size = control.intrinsicContentSize
+            return CGSize(width: max(size.width + 8, 84), height: 44)
+        }
+
+        override func paste(itemProviders: [NSItemProvider]) {
+            onPaste(itemProviders)
+        }
+    }
+
+    func makeUIView(context: Context) -> Target {
+        Target(dark: dark, onPaste: onPaste)
+    }
+
+    func updateUIView(_ uiView: Target, context: Context) {
+        uiView.onPaste = onPaste
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Target, context: Context) -> CGSize? {
+        uiView.intrinsicContentSize
+    }
+}
+
+extension View {
+    func onImagePaste(_ action: @escaping ([NSItemProvider]) -> Void) -> some View {
+        background(ImagePasteBridge(onPaste: action))
+    }
+}
+
+private nonisolated func loadPastedImageData(from provider: NSItemProvider) async -> Data? {
+    let preferred = [
+        UTType.jpeg.identifier,
+        UTType.png.identifier,
+        UTType.heic.identifier,
+        UTType.webP.identifier,
+        UTType.tiff.identifier,
+        UTType.gif.identifier,
+    ]
+    let registered = provider.registeredTypeIdentifiers
+    let typeId = preferred.first(where: { registered.contains($0) })
+        ?? registered.first(where: { UTType($0)?.conforms(to: .image) == true })
+        ?? UTType.image.identifier
+    if let data = await withCheckedContinuation({ (cont: CheckedContinuation<Data?, Never>) in
+        provider.loadDataRepresentation(forTypeIdentifier: typeId) { data, _ in
+            cont.resume(returning: data)
+        }
+    }), !data.isEmpty {
+        return data
+    }
+    guard provider.canLoadObject(ofClass: UIImage.self) else { return nil }
+    return await withCheckedContinuation { (cont: CheckedContinuation<Data?, Never>) in
+        provider.loadObject(ofClass: UIImage.self) { object, _ in
+            cont.resume(returning: (object as? UIImage)?.pngData())
+        }
+    }
+}
+
 struct ComposeBar: View {
     let limit: Int
     @Binding var photos: [Photo]
     @Binding var uploading: Bool
+    @Binding var pastedBatch: ComposePasteBatch?
     let keyboardVisible: Bool
     let dismissKeyboard: () -> Void
     let onMention: () -> Void
     @Environment(Session.self) private var session
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage("mediaScanConsent") private var mediaScanConsent = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var picking = false
     @State private var askingScanConsent = false
+    @State private var pendingPasteData: [Data] = []
     @State private var uploadTask: Task<Void, Never>?
     @State private var doneCount = 0
     @State private var totalCount = 0
@@ -442,6 +693,7 @@ struct ComposeBar: View {
                     if mediaScanConsent {
                         picking = true
                     } else {
+                        pendingPasteData = []
                         askingScanConsent = true
                     }
                 } label: {
@@ -454,8 +706,17 @@ struct ComposeBar: View {
                 .buttonStyle(.plain)
                 .disabled(uploading || atLimit)
                 .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: max(1, limit - photos.count), matching: .images)
-                .mediaScanConsent(isPresented: $askingScanConsent) {
-                    picking = true
+                .mediaScanConsent(
+                    isPresented: $askingScanConsent,
+                    confirmTitle: pendingPasteData.isEmpty ? "同意並選擇圖片" : "同意並上傳圖片"
+                ) {
+                    if pendingPasteData.isEmpty {
+                        picking = true
+                    } else {
+                        let batch = pendingPasteData
+                        pendingPasteData = []
+                        startUpload(count: batch.count) { batch[$0] }
+                    }
                 }
                 .accessibilityLabel("加入圖片")
                 .accessibilityValue(photos.isEmpty ? "最多 \(limit) 張" : "已加入 \(photos.count) 張，上限 \(limit) 張")
@@ -494,6 +755,13 @@ struct ComposeBar: View {
             .glassEffect(.regular.interactive(), in: .circle)
             .accessibilityLabel("提到他人")
 
+            if !atLimit && !uploading {
+                ClipboardPasteControl(dark: colorScheme == .dark) { providers in
+                    handlePasted(providers)
+                }
+                .id(colorScheme)
+            }
+
             Spacer(minLength: 0)
 
             if keyboardVisible {
@@ -513,40 +781,91 @@ struct ComposeBar: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+        .onChange(of: askingScanConsent) { _, shown in
+            if !shown && !mediaScanConsent {
+                pendingPasteData = []
+            }
+        }
+        .onChange(of: pastedBatch) {
+            guard let batch = pastedBatch else { return }
+            pastedBatch = nil
+            handlePasted(batch.providers)
+        }
         .onDisappear {
             uploadTask?.cancel()
             uploadTask = nil
             uploading = false
+            pendingPasteData = []
         }
         .onChange(of: picked) {
             let items = picked
             picked = []
             guard !items.isEmpty else { return }
+            startUpload(count: items.count) { try? await items[$0].loadTransferable(type: Data.self) }
+        }
+    }
+
+    private func handlePasted(_ providers: [NSItemProvider]) {
+        guard !providers.isEmpty else { return }
+        if uploading {
+            session.error = "圖片正在上傳中，請稍候再試。"
+            return
+        }
+        let remaining = limit - photos.count
+        if remaining <= 0 {
+            session.error = limit == 1 ? "每則留言最多只能附加 1 張圖片。" : "每篇貼文最多只能附加 \(limit) 張圖片。"
+            return
+        }
+        let capped = Array(providers.prefix(remaining))
+        if mediaScanConsent {
+            startUpload(count: capped.count) { await loadPastedImageData(from: capped[$0]) }
+        } else {
+            // 同意提示會暫停操作，先在系統貼上授權有效期間把圖片位元組讀進記憶體，同意後才上傳。
             uploadTask?.cancel()
             uploadTask = Task {
-                uploading = true
-                defer { uploading = false }
-                totalCount = items.count
-                doneCount = 0
-                var failed = 0
-                for item in items {
-                    if Task.isCancelled || photos.count >= limit { break }
-                    guard let data = try? await item.loadTransferable(type: Data.self) else {
-                        failed += 1
-                        doneCount += 1
-                        continue
+                var loaded: [Data] = []
+                for provider in capped {
+                    if Task.isCancelled { return }
+                    if let data = await loadPastedImageData(from: provider) {
+                        loaded.append(data)
                     }
-                    if Task.isCancelled { break }
-                    if let uploaded = await session.uploadImageData(data) {
-                        photos.append(uploaded)
-                    } else {
-                        failed += 1
-                    }
+                }
+                guard !Task.isCancelled else { return }
+                if loaded.isEmpty {
+                    session.error = "無法讀取剪貼簿中的圖片。"
+                } else {
+                    pendingPasteData = loaded
+                    askingScanConsent = true
+                }
+            }
+        }
+    }
+
+    private func startUpload(count: Int, load: @escaping (Int) async -> Data?) {
+        uploadTask?.cancel()
+        uploadTask = Task {
+            uploading = true
+            defer { uploading = false }
+            totalCount = count
+            doneCount = 0
+            var failed = 0
+            for i in 0..<count {
+                if Task.isCancelled || photos.count >= limit { break }
+                guard let data = await load(i) else {
+                    failed += 1
                     doneCount += 1
+                    continue
                 }
-                if !Task.isCancelled && failed > 0 && session.error == nil {
-                    session.error = failed == 1 ? "有 1 張圖片無法讀取或未通過檢查。" : "有 \(failed) 張圖片無法讀取或未通過檢查。"
+                if Task.isCancelled { break }
+                if let uploaded = await session.uploadImageData(data) {
+                    photos.append(uploaded)
+                } else {
+                    failed += 1
                 }
+                doneCount += 1
+            }
+            if !Task.isCancelled && failed > 0 && session.error == nil {
+                session.error = failed == 1 ? "有 1 張圖片無法讀取或未通過檢查。" : "有 \(failed) 張圖片無法讀取或未通過檢查。"
             }
         }
     }
@@ -667,6 +986,7 @@ struct ListWriter: View {
     @FocusState private var focused: Field?
     @State private var titleSelection: TextSelection?
     @State private var textSelection: TextSelection?
+    @State private var pastedBatch: ComposePasteBatch?
 
     private enum Field { case title, body }
 
@@ -755,6 +1075,7 @@ struct ListWriter: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .dismissKeyboardOnTap()
+        .onImagePaste { pastedBatch = ComposePasteBatch(providers: $0) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 if focused == .title {
@@ -766,6 +1087,7 @@ struct ListWriter: View {
                     limit: 9,
                     photos: $photos,
                     uploading: $uploading,
+                    pastedBatch: $pastedBatch,
                     keyboardVisible: focused != nil,
                     dismissKeyboard: { focused = nil },
                     onMention: {
@@ -814,6 +1136,7 @@ struct EditPostView: View {
     @FocusState private var focused: Field?
     @State private var titleSelection: TextSelection?
     @State private var textSelection: TextSelection?
+    @State private var pastedBatch: ComposePasteBatch?
 
     private enum Field { case title, body }
 
@@ -935,6 +1258,7 @@ struct EditPostView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .dismissKeyboardOnTap()
+            .onImagePaste { pastedBatch = ComposePasteBatch(providers: $0) }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 let mentionPostId = post.parentId != 0 ? post.parentId : post.id
                 VStack(spacing: 0) {
@@ -947,6 +1271,7 @@ struct EditPostView: View {
                         limit: isReply ? 1 : 9,
                         photos: $photos,
                         uploading: $uploading,
+                        pastedBatch: $pastedBatch,
                         keyboardVisible: focused != nil,
                         dismissKeyboard: { focused = nil },
                         onMention: {

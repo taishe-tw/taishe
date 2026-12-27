@@ -448,7 +448,7 @@ struct PassportFields: View {
     var body: some View {
         LabeledContent(Passport.Field.number.label) {
             TextField(Passport.Field.number.label, text: $passport.number, prompt: Text("資料頁右上角 9 碼"))
-                .keyboardType(.asciiCapable)
+                .keyboardType(.asciiCapableNumberPad)
                 .textInputAutocapitalization(.characters)
                 .autocorrectionDisabled()
                 .submitLabel(passport.birth == nil ? .next : .done)

@@ -1295,6 +1295,10 @@ struct PhotoStrip: View {
                             RemotePhoto(name: first.name)
                         }
                         .clipShape(.rect(cornerRadius: 10))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 10)
+                                .strokeBorder(Color.photoBorder, lineWidth: 0.5)
+                        }
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -1316,6 +1320,10 @@ struct PhotoStrip: View {
                                 } label: {
                                     RemotePhoto(name: ph.name, width: height * ratio, height: height)
                                         .clipShape(.rect(cornerRadius: 10))
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 10)
+                                                .strokeBorder(Color.photoBorder, lineWidth: 0.5)
+                                        }
                                         .contentShape(.rect)
                                 }
                                 .buttonStyle(.plain)
@@ -1771,6 +1779,10 @@ struct Avatar: View {
         }
         .frame(width: size, height: size)
         .clipShape(.circle)
+        .overlay {
+            Circle()
+                .strokeBorder(Color.photoBorder, lineWidth: 0.5)
+        }
         .accessibilityHidden(true)
         .task(id: name) {
             loaded = name.isEmpty ? nil : await session.image(name)
@@ -1864,6 +1876,13 @@ extension Color {
     static let dawnGold = Color(red: 0xF1 / 255, green: 0xBE / 255, blue: 0x70 / 255)
     static let page = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0x12 / 255, green: 0x12 / 255, blue: 0x14 / 255, alpha: 1) : .systemBackground })
     static let groupedPage = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0x12 / 255, green: 0x12 / 255, blue: 0x14 / 255, alpha: 1) : .systemGroupedBackground })
+    // 淺色下用淡黑內框、深色下用淡白內框，只在圖片邊緣貼近背景色時顯出界線，不干擾高對比照片。
+    static let photoBorder = Color(UIColor { trait in
+        if trait.userInterfaceStyle == .dark {
+            return UIColor(white: 1, alpha: trait.accessibilityContrast == .high ? 0.30 : 0.16)
+        }
+        return UIColor(white: 0, alpha: trait.accessibilityContrast == .high ? 0.25 : 0.12)
+    })
     static let ink = Color(UIColor { trait in
         if trait.userInterfaceStyle == .dark {
             return trait.accessibilityContrast == .high ? .white : UIColor(red: 0xEA / 255, green: 0xEA / 255, blue: 0xEE / 255, alpha: 1)
@@ -2659,6 +2678,7 @@ struct ComposeView: View {
     @State private var discarding = false
     @FocusState private var focused: Bool
     @State private var selection: TextSelection?
+    @State private var pastedBatch: ComposePasteBatch?
 
     init(replyingTo: Post, initialText: String = "", initialPhotos: [Photo] = [], done: @escaping (Post) -> Void) {
         self.replyingTo = replyingTo
@@ -2735,6 +2755,7 @@ struct ComposeView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .dismissKeyboardOnTap()
+            .onImagePaste { pastedBatch = ComposePasteBatch(providers: $0) }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
                     MentionBar(text: $text, selection: $selection, postId: replyingTo.id, active: focused)
@@ -2742,6 +2763,7 @@ struct ComposeView: View {
                         limit: 1,
                         photos: $photos,
                         uploading: $uploading,
+                        pastedBatch: $pastedBatch,
                         keyboardVisible: focused,
                         dismissKeyboard: { focused = false },
                         onMention: {
