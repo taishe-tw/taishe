@@ -5,7 +5,6 @@
 - `server/`：Go API、SQLite 與唯讀社群網頁
 - `site/`：台社.tw 官網與公開說明頁
 - `ios/`：SwiftUI iOS App
-- `docs/`：[設計](docs/design.md)、[用語](docs/wording.md)與[開發筆記](docs/development.md)
 
 ## 本機執行
 
@@ -15,7 +14,7 @@ go run . admin --db taishe.db keycheck init && go run .  # API (:8091)
 cd site && go run .                                      # 官網 (127.0.0.1:8090)
 ```
 
-iOS App 用 Xcode 開啟 `ios/Taishe.xcodeproj`；測試與設定見 [docs/development.md](docs/development.md)。
+iOS App 用 Xcode 開啟 `ios/Taishe.xcodeproj`（Debug 為「台社測試」，預設連本機 `:8091`）。
 
 ## 授權
 
