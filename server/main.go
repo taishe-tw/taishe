@@ -7235,6 +7235,9 @@ CREATE TABLE IF NOT EXISTS meta (
 	value TEXT NOT NULL
 );
 ALTER TABLE legal_holds ADD COLUMN dedup_key BLOB;
+`, `
+INSERT OR IGNORE INTO forum_boards (id, slug, name, description, sort_order) VALUES
+	(5, 'japan-travel', '日本旅遊', '日本自由行、深度旅遊與短暫移居，四季賞楓、滑雪、登山、露營、溫泉、祭典與活動討論', 4);
 `}
 
 func openDB(path string) *sql.DB {

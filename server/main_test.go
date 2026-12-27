@@ -390,8 +390,8 @@ func TestSignupAndDefaultSubscription(t *testing.T) {
 	// 新帳號只預設訂閱「台社」一個版
 	_, bOut := request(t, "GET", srv.URL+"/api/forum/boards", token, nil)
 	boards := bOut["boards"].([]any)
-	if len(boards) != 3 {
-		t.Fatalf("want 3 egg boards, got %d", len(boards))
+	if len(boards) != 4 {
+		t.Fatalf("want 4 boards, got %d", len(boards))
 	}
 	subCount := 0
 	for _, raw := range boards {
@@ -826,7 +826,7 @@ func TestRekognitionSyncRejectionAndAppeals(t *testing.T) {
 func TestAntiSpamAndWebLog(t *testing.T) {
 	c := loose
 	c.postsPerDay = 2
-	c.guestReadsPerMin = 20
+	c.guestReadsPerMin = 30
 	srv, db := testServer(t, c)
 	amy, _ := signUp(t, srv, "web_amy")
 	ben, _ := signUp(t, srv, "web_ben")
@@ -991,7 +991,7 @@ func TestAntiSpamAndWebLog(t *testing.T) {
 	if res2.StatusCode != http.StatusTooManyRequests || res2.Header.Get("X-Robots-Tag") != "noindex" || strings.Contains(string(errBody), `class="boards"`) || !strings.Contains(string(errBody), `href="/page.css"`) {
 		t.Fatalf("/open 429 should use site layout without app sidebar: status=%d robots=%q", res2.StatusCode, res2.Header.Get("X-Robots-Tag"))
 	}
-	for _, asset := range []string{"/b/icon/taishe.webp", "/b/icon/chat.webp", "/b/icon/chat-dark.webp", "/b/icon/news.webp", "/b/icon/news-dark.webp", "/b/icon/verified.webp", "/b/icon/verified-dark.webp"} {
+	for _, asset := range []string{"/b/icon/taishe.webp", "/b/icon/chat.webp", "/b/icon/chat-dark.webp", "/b/icon/news.webp", "/b/icon/news-dark.webp", "/b/icon/japan-travel.webp", "/b/icon/japan-travel-dark.webp", "/b/icon/verified.webp", "/b/icon/verified-dark.webp"} {
 		res := get(t, srv.URL+asset, "")
 		res.Body.Close()
 		if res.StatusCode != 200 {
@@ -1016,6 +1016,7 @@ func TestAntiSpamAndWebLog(t *testing.T) {
 		{"/open/", "/open"},
 		{"/b/1", "/b/taishe"},
 		{"/b/3?sort=likes", "/b/chat?sort=likes"},
+		{"/b/5", "/b/japan-travel"},
 		{"/@WEB_AMY", "/@web_amy"},
 		{"/@web_amy/", "/@web_amy"},
 	} {
