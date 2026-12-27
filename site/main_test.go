@@ -129,6 +129,8 @@ func TestSiteRoutesAndSecurity(t *testing.T) {
 		{"/screens/hot.webp", "max-age=604800"},
 		{"/screens/welcome.webp", "max-age=604800"},
 		{"/screens/verify.webp", "max-age=604800"},
+		{"/screens/verify-steps.webp", "max-age=604800"},
+		{"/screens/verify-steps-mobile.webp", "max-age=604800"},
 		{"/screens/security.webp", "max-age=604800"},
 		{"/screens/compose.webp", "max-age=604800"},
 		{"/screens/notify.webp", "max-age=604800"},
