@@ -198,9 +198,10 @@ type server struct {
 	uploadAttempts *throttle
 	tickets        *tickets
 	challenges     *challenges
-	appealTokens   *appealTokens
-	wa             *webauthn.WebAuthn
-	uploads        chan struct{}
+	appealTokens       *appealTokens
+	wa                 *webauthn.WebAuthn
+	webauthnUserPrefix string
+	uploads            chan struct{}
 	media          *bucket
 	apns           *apns
 	openMu         sync.Mutex
@@ -243,9 +244,10 @@ func routes(ctx context.Context, db *sql.DB, c caps, verifyKey []byte) http.Hand
 		uploadAttempts: newThrottle(),
 		tickets:        &tickets{open: map[string]passportTicket{}, done: map[string]completedTicket{}},
 		challenges:     &challenges{open: map[string]challenge{}},
-		appealTokens:   &appealTokens{open: map[string]appealToken{}},
-		wa:             wa,
-		uploads:        make(chan struct{}, 4),
+		appealTokens:       &appealTokens{open: map[string]appealToken{}},
+		wa:                 wa,
+		webauthnUserPrefix: os.Getenv("TAISHE_WEBAUTHN_USER_PREFIX"),
+		uploads:            make(chan struct{}, 4),
 		media:          newBucket(),
 		apns:           newAPNs(),
 	}
@@ -1314,12 +1316,15 @@ const (
 )
 
 type webauthnUser struct {
-	acct      account
-	suspended bool
-	creds     []webauthn.Credential
+	acct       account
+	userPrefix string
+	suspended  bool
+	creds      []webauthn.Credential
 }
 
-func (u webauthnUser) WebAuthnID() []byte                         { return []byte(strconv.FormatInt(u.acct.ID, 10)) }
+func (u webauthnUser) WebAuthnID() []byte {
+	return []byte(u.userPrefix + strconv.FormatInt(u.acct.ID, 10))
+}
 func (u webauthnUser) WebAuthnName() string                       { return u.acct.Handle }
 func (u webauthnUser) WebAuthnDisplayName() string                { return cmp.Or(u.acct.DisplayName, u.acct.Handle) }
 func (u webauthnUser) WebAuthnCredentials() []webauthn.Credential { return u.creds }
@@ -1332,6 +1337,7 @@ func (s *server) loadWebAuthnUser(userID int64) (webauthnUser, error) {
 		return wu, err
 	}
 	wu.acct = a
+	wu.userPrefix = s.webauthnUserPrefix
 	wu.suspended = suspended.Valid
 	rows, err := s.db.Query(`SELECT credential FROM passkeys WHERE user_id = ?`, userID)
 	if err != nil {
@@ -1417,7 +1423,7 @@ func (s *server) passkeyLogin(w http.ResponseWriter, r *http.Request) {
 		if err := s.db.QueryRow(`SELECT user_id FROM passkeys WHERE id = ?`, rawID).Scan(&uid); err != nil {
 			return nil, err
 		}
-		if string(userHandle) != strconv.FormatInt(uid, 10) {
+		if string(userHandle) != s.webauthnUserPrefix+strconv.FormatInt(uid, 10) {
 			return nil, errors.New("user handle mismatch")
 		}
 		return s.loadWebAuthnUser(uid)
@@ -5441,12 +5447,12 @@ func (s *server) badge(user int64) int {
 }
 
 type apns struct {
-	keyID, team, topic string
-	key                *ecdsa.PrivateKey
-	live, sandbox      string
-	mu                 sync.Mutex
-	jwt                string
-	signed             time.Time
+	keyID, team, topic, sandboxTopic string
+	key                              *ecdsa.PrivateKey
+	live, sandbox                    string
+	mu                               sync.Mutex
+	jwt                              string
+	signed                           time.Time
 }
 
 var apnsClient = &http.Client{Timeout: 15 * time.Second}
@@ -5473,8 +5479,15 @@ func newAPNs() *apns {
 		return nil
 	}
 	log.Printf("apns: push on, key %s", id)
-	return &apns{keyID: id, team: envOr("TAISHE_APNS_TEAM", "A566GKMFCS"), topic: envOr("TAISHE_APNS_TOPIC", "tw.taishe.app"), key: ec,
-		live: envOr("TAISHE_APNS", "https://api.push.apple.com"), sandbox: envOr("TAISHE_APNS_SANDBOX", "https://api.sandbox.push.apple.com")}
+	return &apns{
+		keyID:        id,
+		team:         envOr("TAISHE_APNS_TEAM", "A566GKMFCS"),
+		topic:        envOr("TAISHE_APNS_TOPIC", "tw.taishe.app"),
+		sandboxTopic: envOr("TAISHE_APNS_SANDBOX_TOPIC", "tw.taishe.beta"),
+		key:          ec,
+		live:         envOr("TAISHE_APNS", "https://api.push.apple.com"),
+		sandbox:      envOr("TAISHE_APNS_SANDBOX", "https://api.sandbox.push.apple.com"),
+	}
 }
 
 func (a *apns) token() string {
@@ -5499,16 +5512,18 @@ func (a *apns) token() string {
 }
 
 func (a *apns) send(token string, sandbox bool, payload []byte) bool {
-	host := a.live
+	var host, topic string
 	if sandbox {
-		host = a.sandbox
+		host, topic = a.sandbox, a.sandboxTopic
+	} else {
+		host, topic = a.live, a.topic
 	}
 	req, err := http.NewRequest("POST", host+"/3/device/"+token, bytes.NewReader(payload))
 	if err != nil {
 		return false
 	}
 	req.Header.Set("Authorization", "bearer "+a.token())
-	req.Header.Set("Apns-Topic", a.topic)
+	req.Header.Set("Apns-Topic", topic)
 	req.Header.Set("Apns-Push-Type", "alert")
 	req.Header.Set("Apns-Priority", "10")
 	res, err := apnsClient.Do(req)

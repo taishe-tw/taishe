@@ -4,7 +4,7 @@ tmp_dir = "tmp"
 
 [build]
 cmd = "go build -o ./tmp/taishe ."
-full_bin = "sh -c '[ -n \"$TAISHE_VERIFY_KEY\" ] || export TAISHE_VERIFY_KEY_FILE=\"$HOME/.taishe-verify-key\"; exec ./tmp/taishe'"
+full_bin = "sh -c '[ -n \"$TAISHE_VERIFY_KEY\" ] || export TAISHE_VERIFY_KEY_FILE=\"$HOME/.taishe-verify-key\"; [ -n \"$TAISHE_WEBAUTHN_USER_PREFIX\" ] || export TAISHE_WEBAUTHN_USER_PREFIX=\"dev:\"; exec ./tmp/taishe'"
 include_ext = ["go", "html"]
 exclude_dir = ["tmp", "media"]
 

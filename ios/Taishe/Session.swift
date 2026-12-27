@@ -141,8 +141,8 @@ final class Session {
     #else
     private static let devHost = (Bundle.main.object(forInfoDictionaryKey: "TAISHE_DEV_HOST") as? String)
         .flatMap { $0.isEmpty ? nil : $0 }
-    let base = URL(string: ProcessInfo.processInfo.environment["TAISHE_API"] ?? devHost.map { "http://\($0):8091" } ?? "https://taishe.tw")!
-    let site = URL(string: ProcessInfo.processInfo.environment["TAISHE_SITE"] ?? devHost.map { "http://\($0):8090" } ?? "https://xn--kpr018f.tw")!
+    let base = URL(string: ProcessInfo.processInfo.environment["TAISHE_API"] ?? devHost.map { "http://\($0):8091" } ?? "http://127.0.0.1:8091")!
+    let site = URL(string: ProcessInfo.processInfo.environment["TAISHE_SITE"] ?? devHost.map { "http://\($0):8090" } ?? "http://127.0.0.1:8090")!
     #endif
 
     func refreshForeground(force: Bool = false) async {
@@ -1130,12 +1130,17 @@ enum Keychain {
 
     private static func pushKeyQuery() -> [String: Any] {
         let prefix = (Bundle.main.object(forInfoDictionaryKey: "AppIdentifierPrefix") as? String) ?? ""
+        #if DEBUG
+        let sharedGroup = "tw.taishe.beta.shared"
+        #else
+        let sharedGroup = "tw.taishe.shared"
+        #endif
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "tw.taishe.pushkey",
         ]
         if !prefix.isEmpty {
-            query[kSecAttrAccessGroup as String] = "\(prefix)tw.taishe.shared"
+            query[kSecAttrAccessGroup as String] = "\(prefix)\(sharedGroup)"
         }
         return query
     }

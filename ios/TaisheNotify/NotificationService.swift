@@ -44,13 +44,18 @@ final class NotificationService: UNNotificationServiceExtension {
 
     private func pushKey() -> Data? {
         let prefix = (Bundle.main.object(forInfoDictionaryKey: "AppIdentifierPrefix") as? String) ?? ""
+        #if DEBUG
+        let sharedGroup = "tw.taishe.beta.shared"
+        #else
+        let sharedGroup = "tw.taishe.shared"
+        #endif
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "tw.taishe.pushkey",
             kSecReturnData as String: true,
         ]
         if !prefix.isEmpty {
-            query[kSecAttrAccessGroup as String] = "\(prefix)tw.taishe.shared"
+            query[kSecAttrAccessGroup as String] = "\(prefix)\(sharedGroup)"
         }
         var item: AnyObject?
         return SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess ? item as? Data : nil

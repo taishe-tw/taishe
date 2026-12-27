@@ -1967,34 +1967,40 @@ func TestSecurityGuardsEditsHeldMediaPNGAndMentions(t *testing.T) {
 	if err != nil || !strings.Contains(signedHead, "X-Amz-Signature=") || signedHead == signedGet {
 		t.Fatalf("s3 HEAD presign failed or reused GET signature: %v %q", err, signedHead)
 	}
-	var gotPayload []byte
-	apnsDone := make(chan struct{}, 1)
+	type apnsReq struct {
+		topic string
+		body  []byte
+	}
+	apnsReqs := make(chan apnsReq, 2)
 	apnsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPayload, _ = io.ReadAll(r.Body)
+		body, _ := io.ReadAll(r.Body)
 		w.WriteHeader(200)
-		select {
-		case apnsDone <- struct{}{}:
-		default:
-		}
+		apnsReqs <- apnsReq{topic: r.Header.Get("Apns-Topic"), body: body}
 	}))
 	defer apnsSrv.Close()
 	apnsKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	derKey, _ := x509.MarshalPKCS8PrivateKey(apnsKey)
 	t.Setenv("TAISHE_APNS_KEY", base64.StdEncoding.EncodeToString(derKey))
 	t.Setenv("TAISHE_APNS_KEY_ID", "KEY123")
+	t.Setenv("TAISHE_APNS", apnsSrv.URL)
 	t.Setenv("TAISHE_APNS_SANDBOX", apnsSrv.URL)
 	devKey := bytes.Repeat([]byte{9}, 32)
 	s := &server{db: db, apns: newAPNs()}
-	s.notifyDevices([]pushDevice{{token: strings.Repeat("cc", 32), sandbox: true, key: devKey}}, userID(t, srv, tok2), notice{Title: "測試推播", Body: "加密內文", To: map[string]any{"tab": "profile"}})
+	uid2 := userID(t, srv, tok2)
+	s.notifyDevices([]pushDevice{{token: strings.Repeat("cc", 32), sandbox: true, key: devKey}}, uid2, notice{Title: "測試推播", Body: "加密內文", To: map[string]any{"tab": "profile"}})
+	var got apnsReq
 	select {
-	case <-apnsDone:
+	case got = <-apnsReqs:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for APNs payload")
+	}
+	if got.topic != "tw.taishe.beta" {
+		t.Fatalf("sandbox APNs topic = %q, want tw.taishe.beta", got.topic)
 	}
 	var env struct {
 		P []byte `json:"p"`
 	}
-	if err := json.Unmarshal(gotPayload, &env); err != nil || len(env.P) < 28 {
+	if err := json.Unmarshal(got.body, &env); err != nil || len(env.P) < 28 {
 		t.Fatalf("bad APNs envelope: %v", err)
 	}
 	blk, _ := aes.NewCipher(devKey)
@@ -2002,6 +2008,15 @@ func TestSecurityGuardsEditsHeldMediaPNGAndMentions(t *testing.T) {
 	plain, err := gcm.Open(nil, env.P[:gcm.NonceSize()], env.P[gcm.NonceSize():], nil)
 	if err != nil || !strings.Contains(string(plain), "加密內文") {
 		t.Fatalf("APNs decrypt failed: %v %q", err, plain)
+	}
+	s.notifyDevices([]pushDevice{{token: strings.Repeat("dd", 32), sandbox: false, key: devKey}}, uid2, notice{Title: "正式推播", Body: "正式內文", To: map[string]any{"tab": "profile"}})
+	select {
+	case got = <-apnsReqs:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for live APNs payload")
+	}
+	if got.topic != "tw.taishe.app" {
+		t.Fatalf("live APNs topic = %q, want tw.taishe.app", got.topic)
 	}
 }
 
@@ -3381,5 +3396,45 @@ func TestVerifyKeyAndKeycheck(t *testing.T) {
 	buf.Reset()
 	if err := runAdminDB(db, []string{"keycheck", "verify"}, &buf); err != nil {
 		t.Fatalf("keycheck verify after init failed: %v", err)
+	}
+}
+
+func TestWebAuthnUserPrefix(t *testing.T) {
+	t.Setenv("TAISHE_WEBAUTHN_USER_PREFIX", "dev:")
+	srv, _ := testServer(t, loose)
+	token, rec := signUp(t, srv, "dev_pk_user")
+	rawUID := strconv.FormatInt(userID(t, srv, token), 10)
+	wantUID := "dev:" + rawUID
+
+	code, opts := request(t, "POST", srv.URL+"/api/me/passkeys/options", token, map[string]string{"recovery": rec})
+	if code != 200 {
+		t.Fatalf("passkeys options: %d %v", code, opts)
+	}
+	gotUID, err := base64.StdEncoding.DecodeString(opts["user_id"].(string))
+	if err != nil || string(gotUID) != wantUID {
+		t.Fatalf("options user_id = %q (%v), want %q", string(gotUID), err, wantUID)
+	}
+	ch, _ := base64.StdEncoding.DecodeString(opts["challenge"].(string))
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	credID := []byte("dev_pk_cred_0001")
+	if code, out := request(t, "POST", srv.URL+"/api/me/passkeys", token, map[string]any{
+		"id": credID, "client_data": clientData("webauthn.create", ch, "https://taishe.tw"), "attestation": attestation(key, credID, authHead("taishe.tw", 0x5d)), "label": "iPhone",
+	}); code != 204 {
+		t.Fatalf("add passkey: %d %v", code, out)
+	}
+
+	// 不帶前綴的 userHandle 應被拒絕，帶 dev: 前綴才可登入與二次確認
+	badCh := challengeFrom(t, srv.URL+"/api/login/passkey/options", "", nil)
+	if code, _ := request(t, "POST", srv.URL+"/api/login/passkey", "", assertion(key, credID, []byte(rawUID), badCh, "https://taishe.tw", "taishe.tw", 0x1d)); code != 401 {
+		t.Fatalf("unprefixed userHandle should fail 401, got %d", code)
+	}
+	okCh := challengeFrom(t, srv.URL+"/api/login/passkey/options", "", nil)
+	code, in := request(t, "POST", srv.URL+"/api/login/passkey", "", assertion(key, credID, []byte(wantUID), okCh, "https://taishe.tw", "taishe.tw", 0x1d))
+	if code != 200 || in["token"] == "" {
+		t.Fatalf("prefixed passkey login: %d %v", code, in)
+	}
+	confirmCh := challengeFrom(t, srv.URL+"/api/me/confirm", in["token"].(string), nil)
+	if code, out := request(t, "POST", srv.URL+"/api/me/recovery", in["token"].(string), assertion(key, credID, []byte(wantUID), confirmCh, "https://taishe.tw", "taishe.tw", 0x1d)); code != 200 || out["recovery"] == "" {
+		t.Fatalf("prefixed confirm recovery: %d %v", code, out)
 	}
 }

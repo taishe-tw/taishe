@@ -7,16 +7,12 @@
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)$(CFBundleIdentifier)</string>
-		<string>$(AppIdentifierPrefix)tw.taishe.shared</string>
+		<string>$(AppIdentifierPrefix)tw.taishe.beta.shared</string>
 	</array>
 	<key>com.apple.developer.associated-domains</key>
 	<array>
 		<string>webcredentials:taishe.tw</string>
 		<string>webcredentials:taishe.tw?mode=developer</string>
-		<string>applinks:taishe.tw</string>
-		<string>applinks:taishe.tw?mode=developer</string>
-		<string>applinks:xn--kpr018f.tw</string>
-		<string>applinks:xn--kpr018f.tw?mode=developer</string>
 	</array>
 	<key>com.apple.developer.nfc.readersession.formats</key>
 	<array>
