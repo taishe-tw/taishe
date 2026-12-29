@@ -19,7 +19,7 @@ import (
 
 const (
 	siteOrigin  = "https://xn--kpr018f.tw"
-	appStoreURL = "#download" // 上架後改為正式 App Store 或 TestFlight 網址
+	appStoreURL = "https://apps.apple.com/tw/app/id6817022374"
 )
 
 // 跟 API 分成兩顆：API 是信任面、改動謹慎，官網的字常改、隨時可重啟

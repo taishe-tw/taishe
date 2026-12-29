@@ -4505,3 +4505,380 @@ func TestModerationCasesTransparencyAndMutedAppeal(t *testing.T) {
 		t.Fatalf("revoked log1 missing from /api/me/appeals")
 	}
 }
+
+func TestPassportOrdinaryAndNationalityCheck(t *testing.T) {
+	srv, db := testServer(t, loose)
+	root, rootKey, _ := sharedCSCA(t)
+	exp := time.Now().AddDate(5, 0, 0)
+
+	// 外交護照（PD）與公務護照（PO）不在領務局普通護照註銷名單內，必須拒絕並回普通護照專屬錯誤
+	for _, prefix := range []string{"PDTWN", "POTWN"} {
+		dg1, sod := fakePassport(t, root, rootKey, "A123456789", exp)
+		dg1 = bytes.Replace(dg1, []byte("P<TWN"), []byte(prefix), 1)
+		code, out := request(t, "POST", srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1, "sod": sod, "accepted_terms": true})
+		if code != 422 || out["error"] != "目前只接受中華民國普通護照，請改用普通護照驗證。" {
+			t.Fatalf("%s passport: want 422 ordinary error, got %d %v", prefix, code, out)
+		}
+		var lastResult string
+		_ = db.QueryRow(`SELECT result FROM passport_attempts ORDER BY rowid DESC LIMIT 1`).Scan(&lastResult)
+		if lastResult != "not_ordinary" {
+			t.Fatalf("%s attempt result: want not_ordinary, got %q", prefix, lastResult)
+		}
+	}
+
+	// 發照國雖為 TWN 但國籍欄非 TWN 時須拒收為外國證件
+	dg1, sod := fakePassport(t, root, rootKey, "A123456789", exp)
+	dg1 = bytes.Replace(dg1, []byte("0TWN"), []byte("0JPN"), 1)
+	code, out := request(t, "POST", srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1, "sod": sod, "accepted_terms": true})
+	if code != 422 || out["error"] != "目前只接受中華民國護照。" {
+		t.Fatalf("non-TWN nationality: want 422 foreign error, got %d %v", code, out)
+	}
+	var lastResult string
+	_ = db.QueryRow(`SELECT result FROM passport_attempts ORDER BY rowid DESC LIMIT 1`).Scan(&lastResult)
+	if lastResult != "foreign" {
+		t.Fatalf("non-TWN nationality attempt result: want foreign, got %q", lastResult)
+	}
+
+	// 正常普通護照（P<TWN 且國籍 TWN）應通過驗證
+	dg1OK, sodOK := fakePassport(t, root, rootKey, "A123456789", exp)
+	if code, out := request(t, "POST", srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1OK, "sod": sodOK, "accepted_terms": true}); code != 200 || out["ticket"] == "" {
+		t.Fatalf("ordinary TWN passport: want 200, got %d %v", code, out)
+	}
+}
+
+func TestUploadConcurrencyCorruptDecodeAnd4xxCap(t *testing.T) {
+	var scanStatus atomic.Int32
+	scanStatus.Store(200)
+	var scanCalls atomic.Int32
+	var holdScan atomic.Bool
+	scanStarted := make(chan struct{}, 1)
+	releaseScan := make(chan struct{})
+
+	awsMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Amz-Target") == "RekognitionService.DetectModerationLabels" {
+			scanCalls.Add(1)
+			if holdScan.Load() {
+				select {
+				case scanStarted <- struct{}{}:
+				default:
+				}
+				<-releaseScan
+			}
+			st := int(scanStatus.Load())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(st)
+			if st == 200 {
+				_, _ = w.Write([]byte(`{"ModerationLabels":[]}`))
+			} else {
+				_, _ = w.Write([]byte(`{"__type":"InvalidImageFormatException"}`))
+			}
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer awsMock.Close()
+	t.Setenv("TAISHE_BUCKET", "test-bucket")
+	t.Setenv("TAISHE_S3", awsMock.URL)
+	t.Setenv("TAISHE_REKOGNITION", awsMock.URL)
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+
+	c := loose
+	c.uploadsPerDay = 2
+	srv, _ := testServer(t, c)
+	amy, _ := signUp(t, srv, "up_amy")
+	bob, _ := signUp(t, srv, "up_bob")
+	basePNG := coloredPNG(t, color.RGBA{50, 90, 120, 255})
+
+	// 1. 檔頭合法（過 DecodeConfig 與 stripJPEGMetadata）但熵資料損毀的 JPEG 須在呼叫 Rekognition 前被 image.Decode 擋掉
+	var jpgBuf bytes.Buffer
+	_ = jpeg.Encode(&jpgBuf, image.NewRGBA(image.Rect(0, 0, 16, 16)), nil)
+	rawJPG := jpgBuf.Bytes()
+	sos := bytes.Index(rawJPG, []byte{0xff, 0xda})
+	if sos < 0 {
+		t.Fatalf("missing SOS in test JPEG")
+	}
+	sosLen := int(rawJPG[sos+2])<<8 | int(rawJPG[sos+3])
+	corruptJPG := append(bytes.Clone(rawJPG[:sos+2+sosLen]), 0x00, 0x01, 0x02, 0xff, 0xd9)
+	if code, _ := upload(t, srv, amy, corruptJPG); code != 400 {
+		t.Fatalf("corrupt JPEG should be rejected 400, got %d", code)
+	}
+	if scanCalls.Load() != 0 {
+		t.Fatalf("corrupt JPEG should not reach Rekognition, calls=%d", scanCalls.Load())
+	}
+
+	// 2. 單一帳號並發上傳第二張須立刻回 429，不影響其他帳號同時上傳
+	holdScan.Store(true)
+	firstDone := make(chan int, 1)
+	go func() {
+		code, _ := upload(t, srv, amy, basePNG)
+		firstDone <- code
+	}()
+	<-scanStarted
+	if code, _ := upload(t, srv, amy, basePNG); code != 429 {
+		t.Fatalf("same-user concurrent upload: want 429, got %d", code)
+	}
+	holdScan.Store(false)
+	if code, _ := upload(t, srv, bob, basePNG); code != 201 {
+		t.Fatalf("other user upload during amy in-flight: want 201, got %d", code)
+	}
+	close(releaseScan)
+	if code := <-firstDone; code != 201 {
+		t.Fatalf("amy first upload: want 201, got %d", code)
+	}
+
+	// 3. Rekognition 4xx 回 400 且不退還 uploadAttempts；5xx 回 503 且退還每日額度
+	bob2, _ := signUp(t, srv, "up_bob2")
+	scanStatus.Store(500)
+	if code, _ := upload(t, srv, bob2, basePNG); code != 503 {
+		t.Fatalf("rekognition 500: want 503, got %d", code)
+	}
+	scanStatus.Store(400)
+	if code, _ := upload(t, srv, bob2, basePNG); code != 400 {
+		t.Fatalf("rekognition 400 #1: want 400, got %d", code)
+	}
+	if code, _ := upload(t, srv, bob2, basePNG); code != 400 {
+		t.Fatalf("rekognition 400 #2: want 400, got %d", code)
+	}
+	callsBefore := scanCalls.Load()
+	if code, _ := upload(t, srv, bob2, basePNG); code != 429 {
+		t.Fatalf("rekognition 400 should consume daily cap and trigger 429: got %d", code)
+	}
+	if scanCalls.Load() != callsBefore {
+		t.Fatalf("429 after 4xx cap still called Rekognition")
+	}
+}
+
+func TestThrottleIPv6EvictionAndLoginSplit(t *testing.T) {
+	// 1. IPv6 限流鍵歸戶到 /64，IPv4 維持精確位址
+	reqWithIP := func(ip string) *http.Request {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = "127.0.0.1:12345"
+		r.Header.Set("X-Forwarded-For", ip)
+		return r
+	}
+	k1 := throttleIP(reqWithIP("2001:db8:1:2::1"))
+	k2 := throttleIP(reqWithIP("2001:db8:1:2:abcd:ef01:2345:6789"))
+	k3 := throttleIP(reqWithIP("2001:db8:1:3::1"))
+	if k1 != "ip:2001:db8:1:2::/64" || k1 != k2 || k1 == k3 {
+		t.Fatalf("IPv6 /64 grouping mismatch: k1=%q k2=%q k3=%q", k1, k2, k3)
+	}
+	if got := throttleIP(reqWithIP("203.0.113.5")); got != "ip:203.0.113.5" {
+		t.Fatalf("IPv4 throttleIP: want ip:203.0.113.5, got %q", got)
+	}
+
+	// 2. 節流表被單次掃描（未觸頂）填滿時須淘汰未觸頂鍵放行新用戶，同時保住已觸頂封鎖與上限
+	th := newThrottle()
+	for range 30 {
+		if !th.allow("ip:blocked", 30, time.Hour) {
+			t.Fatalf("blocked IP rejected before limit")
+		}
+	}
+	for i := range maxThrottleKeys - 1 {
+		if !th.allow(fmt.Sprintf("ip:scan:%d", i), 30, time.Hour) {
+			t.Fatalf("scan IP rejected before cap at %d", i)
+		}
+	}
+	if !th.allow("ip:legit", 30, time.Hour) {
+		t.Fatalf("legit IP should not be locked out by 1-shot scan saturation")
+	}
+	if th.allow("ip:blocked", 30, time.Hour) {
+		t.Fatalf("saturated blocked IP should stay blocked")
+	}
+	if len(th.hits) > maxThrottleKeys {
+		t.Fatalf("throttle exceeded maxThrottleKeys: %d", len(th.hits))
+	}
+
+	// 3. 刷爆備用碼登入（/api/login）不可連坐封鎖 Passkey 登入選項（/api/login/passkey/options）
+	c := loose
+	c.loginsPerIP = 2
+	srv, _ := testServer(t, c)
+	for range 2 {
+		code, _ := request(t, "POST", srv.URL+"/api/login", "", map[string]any{"handle": "nobody", "recovery": "AAAA-AAAA-AAAA-AAAA-AAAA-AAAA"})
+		if code != 401 {
+			t.Fatalf("login attempt: want 401, got %d", code)
+		}
+	}
+	if code, _ := request(t, "POST", srv.URL+"/api/login", "", map[string]any{"handle": "nobody", "recovery": "AAAA-AAAA-AAAA-AAAA-AAAA-AAAA"}); code != 429 {
+		t.Fatalf("login 3rd attempt: want 429, got %d", code)
+	}
+	if code, out := request(t, "POST", srv.URL+"/api/login/passkey/options", "", nil); code != 200 || out["challenge"] == nil {
+		t.Fatalf("passkey login options should stay isolated from /api/login throttle: %d %v", code, out)
+	}
+}
+
+func TestPublicCacheHeadersCoalescingAuthIsolationAndDeleteClear(t *testing.T) {
+	c := loose
+	c.publicCacheTTL = 15 * time.Second
+	srv, _ := testServer(t, c)
+	amy, _ := signUp(t, srv, "cache_amy")
+
+	// 1. 先發文並由訪客抓 /hot 與 /api/forum/hot（建立快取）
+	code, p1 := request(t, "POST", srv.URL+"/api/forum/posts", amy, map[string]any{"board_id": 3, "title": "快取首篇", "text": "內文"})
+	if code != 201 {
+		t.Fatalf("post 1: %d %v", code, p1)
+	}
+	p1ID := int64(p1["id"].(float64))
+	p1Code := p1["code"].(string)
+
+	res := get(t, srv.URL+"/hot?fbclid=aaa", "")
+	body1, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 || !strings.Contains(string(body1), "快取首篇") || res.Header.Get("Cache-Control") != "public, max-age=15" {
+		t.Fatalf("guest /hot: status=%d cc=%q", res.StatusCode, res.Header.Get("Cache-Control"))
+	}
+
+	resAPI := get(t, srv.URL+"/api/forum/hot?utm_source=threads", "")
+	apiBody1, _ := io.ReadAll(resAPI.Body)
+	resAPI.Body.Close()
+	if resAPI.StatusCode != 200 || resAPI.Header.Get("Cache-Control") != "public, max-age=15" || !strings.Contains(resAPI.Header.Get("Vary"), "Authorization") {
+		t.Fatalf("guest /api/forum/hot headers: status=%d cc=%q vary=%q", resAPI.StatusCode, resAPI.Header.Get("Cache-Control"), resAPI.Header.Get("Vary"))
+	}
+
+	// 2. Amy 再發一篇新文：帶不同追蹤參數的訪客仍命中原快取（防 ?fbclid 繞過），但已登入用戶完全不走快取、立刻看到新文
+	if code, _ := request(t, "POST", srv.URL+"/api/forum/posts", amy, map[string]any{"board_id": 3, "title": "快取二篇", "text": "新文"}); code != 201 {
+		t.Fatalf("post 2: %d", code)
+	}
+	resHit := get(t, srv.URL+"/hot?fbclid=bbb&utm_medium=social", "")
+	bodyHit, _ := io.ReadAll(resHit.Body)
+	resHit.Body.Close()
+	if strings.Contains(string(bodyHit), "快取二篇") {
+		t.Fatalf("tracking query params busted /hot cache")
+	}
+	resAPIHit := get(t, srv.URL+"/api/forum/hot?fbclid=ccc", "")
+	apiBodyHit, _ := io.ReadAll(resAPIHit.Body)
+	resAPIHit.Body.Close()
+	if !bytes.Equal(apiBody1, apiBodyHit) {
+		t.Fatalf("guest /api/forum/hot did not hit cache")
+	}
+
+	resAuthed := get(t, srv.URL+"/api/forum/hot", amy)
+	authedBody, _ := io.ReadAll(resAuthed.Body)
+	resAuthed.Body.Close()
+	if !strings.Contains(string(authedBody), "快取二篇") || resAuthed.Header.Get("Cache-Control") != "" || !strings.Contains(resAuthed.Header.Get("Vary"), "Authorization") {
+		t.Fatalf("authed /api/forum/hot leaked cache or missing new post: cc=%q vary=%q", resAuthed.Header.Get("Cache-Control"), resAuthed.Header.Get("Vary"))
+	}
+
+	// 3. 訪客先快取單篇貼文，作者刪文後必須立即清快取、不可殘留已刪原文
+	resPost := get(t, srv.URL+"/p/"+p1Code, "")
+	postBody, _ := io.ReadAll(resPost.Body)
+	resPost.Body.Close()
+	if resPost.StatusCode != 200 || !strings.Contains(string(postBody), "快取首篇") {
+		t.Fatalf("guest /p/%s before delete: status=%d", p1Code, resPost.StatusCode)
+	}
+	if code, _ := request(t, "DELETE", fmt.Sprintf("%s/api/forum/posts/%d", srv.URL, p1ID), amy, nil); code != 204 {
+		t.Fatalf("delete post: %d", code)
+	}
+	resAfterDel := get(t, srv.URL+"/p/"+p1Code, "")
+	afterDelBody, _ := io.ReadAll(resAfterDel.Body)
+	resAfterDel.Body.Close()
+	if strings.Contains(string(afterDelBody), "快取首篇") {
+		t.Fatalf("deleted post remained visible in publicCache")
+	}
+
+	// 4. 404 回應絕不可快取
+	res404 := get(t, srv.URL+"/p/zzzz9999", "")
+	res404.Body.Close()
+	if res404.StatusCode != 404 || res404.Header.Get("Cache-Control") != "" {
+		t.Fatalf("404 should not be cached: status=%d cc=%q", res404.StatusCode, res404.Header.Get("Cache-Control"))
+	}
+
+	// 5. 同網址併發請求合併（防驚群）：20 個並發請求只執行一次 render
+	pc := newPublicCache(15 * time.Second)
+	var renders atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest("GET", "/hot", nil)
+			pc.serve(rec, req, "web:hot:likes:24h:", func(w http.ResponseWriter) {
+				if renders.Add(1) == 1 {
+					close(started)
+				}
+				<-release
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = w.Write([]byte("hello"))
+			})
+			if rec.Code != 200 || rec.Body.String() != "hello" || rec.Header().Get("Cache-Control") != "public, max-age=15" {
+				t.Errorf("coalesced response mismatch: %d %q %q", rec.Code, rec.Body.String(), rec.Header().Get("Cache-Control"))
+			}
+		}()
+	}
+	<-started
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	if renders.Load() != 1 {
+		t.Fatalf("expected 1 coalesced render, got %d", renders.Load())
+	}
+
+	// 6. 飛行中發生 clear() 時，不可把舊資料寫回快取
+	pc2 := newPublicCache(15 * time.Second)
+	inFlight := make(chan struct{})
+	finish := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rec := httptest.NewRecorder()
+		pc2.serve(rec, httptest.NewRequest("GET", "/hot", nil), "web:hot:race", func(w http.ResponseWriter) {
+			close(inFlight)
+			<-finish
+			_, _ = w.Write([]byte("stale"))
+		})
+	}()
+	<-inFlight
+	pc2.clear()
+	close(finish)
+	<-done
+	pc2.mu.Lock()
+	remaining := len(pc2.entries)
+	pc2.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("stale in-flight entry should not be stored after clear: len=%d", remaining)
+	}
+}
+
+func TestRankedPostsQueryPlanAndAuthorIndex(t *testing.T) {
+	_, db := testServer(t, loose)
+
+	explain := func(q string, args ...any) string {
+		rows, err := db.Query("EXPLAIN QUERY PLAN "+q, args...)
+		if err != nil {
+			t.Fatalf("explain: %v", err)
+		}
+		defer rows.Close()
+		var lines []string
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &notused, &detail); err == nil {
+				lines = append(lines, detail)
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	// 1. 個人頁貼文必須走 forum_posts_author_parent 複合索引，不再全站掃主文索引
+	const maxID = int64(1 << 62)
+	userPlan := explain(`SELECT p.id FROM forum_posts p LEFT JOIN users u ON u.id = p.author_id
+		WHERE p.author_id = ? AND p.parent_id IS NULL AND p.id < ? ORDER BY p.id DESC LIMIT 31`, 1, maxID)
+	if !strings.Contains(userPlan, "forum_posts_author_parent") {
+		t.Fatalf("user posts query did not use forum_posts_author_parent:\n%s", userPlan)
+	}
+
+	// 2. 版內區間排行必須走 forum_posts_board_created 索引，且訪客排序的 top_ids 內完全沒有關聯子查詢
+	boardPlan := explain(`WITH top_ids AS (
+		SELECT p.id, p.likes AS score
+		FROM forum_posts p LEFT JOIN users u ON u.id = p.author_id
+		WHERE p.parent_id IS NULL AND `+forumActive+` AND p.board_id = ?2 AND p.created_at >= ?3
+			AND (p.likes < ?4 OR (p.likes = ?4 AND p.id < ?5))
+		ORDER BY p.likes DESC, p.id DESC LIMIT ?6
+	) SELECT id, score FROM top_ids`, 0, 3, "2026-01-01T00:00:00Z", maxID, maxID, 31)
+	if !strings.Contains(boardPlan, "forum_posts_board_created") || strings.Contains(boardPlan, "CORRELATED SCALAR SUBQUERY") {
+		t.Fatalf("board ranked top_ids plan unexpected:\n%s", boardPlan)
+	}
+}

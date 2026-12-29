@@ -196,6 +196,7 @@ type server struct {
 	verifyKey      []byte
 	caps           caps
 	logins         *throttle
+	passkeyLogins  *throttle
 	confirms       *throttle
 	passports      *throttle
 	lookups        *throttle
@@ -208,6 +209,7 @@ type server struct {
 	replyBurst     *throttle
 	edits          *throttle
 	likeBurst      *throttle
+	uploadBurst    *throttle
 	uploadAttempts *throttle
 	tickets        *tickets
 	challenges     *challenges
@@ -215,12 +217,15 @@ type server struct {
 	wa                 *webauthn.WebAuthn
 	webauthnUserPrefix string
 	uploads            chan struct{}
+	uploadUsersMu      sync.Mutex
+	uploadUsers        map[int64]bool
 	revoked            *revokedStore
 	media              *bucket
 	apns               *apns
 	openMu             sync.Mutex
 	openAt             time.Time
 	openCached         webOpenStats
+	publicCache        *publicCache
 	reportAlertMu      sync.Mutex
 	reportAlertAt      time.Time
 }
@@ -243,6 +248,7 @@ func routes(ctx context.Context, db *sql.DB, c caps, verifyKey []byte, revoked *
 		verifyKey:          bytes.Clone(verifyKey),
 		caps:               c,
 		logins:             newThrottle(),
+		passkeyLogins:      newThrottle(),
 		confirms:           newThrottle(),
 		passports:          newThrottle(),
 		lookups:            newThrottle(),
@@ -255,6 +261,7 @@ func routes(ctx context.Context, db *sql.DB, c caps, verifyKey []byte, revoked *
 		replyBurst:         newThrottle(),
 		edits:              newThrottle(),
 		likeBurst:          newThrottle(),
+		uploadBurst:        newThrottle(),
 		uploadAttempts:     newThrottle(),
 		tickets:            &tickets{open: map[string]passportTicket{}, done: map[string]completedTicket{}},
 		challenges:         &challenges{open: map[string]challenge{}},
@@ -262,9 +269,11 @@ func routes(ctx context.Context, db *sql.DB, c caps, verifyKey []byte, revoked *
 		wa:                 wa,
 		webauthnUserPrefix: os.Getenv("TAISHE_WEBAUTHN_USER_PREFIX"),
 		uploads:            make(chan struct{}, 4),
+		uploadUsers:        map[int64]bool{},
 		revoked:            revoked,
 		media:              newBucket(),
 		apns:               newAPNs(),
+		publicCache:        newPublicCache(c.publicCacheTTL),
 	}
 	go s.sweep(ctx)
 	if s.apns != nil {
@@ -379,6 +388,7 @@ type caps struct {
 	appealWindow      time.Duration
 	legalHoldDays     int
 	writeIPDays       int
+	publicCacheTTL    time.Duration
 }
 
 var defaultCaps = caps{
@@ -403,6 +413,7 @@ var defaultCaps = caps{
 	appealWindow:      14 * 24 * time.Hour,
 	legalHoldDays:     180,
 	writeIPDays:       7,
+	publicCacheTTL:    15 * time.Second,
 }
 
 func (s *server) health(w http.ResponseWriter, r *http.Request) {
@@ -806,7 +817,7 @@ func (s *server) readPassport(w http.ResponseWriter, r *http.Request) ([]byte, s
 		writeError(w, http.StatusServiceUnavailable, "驗證功能尚未開放。")
 		return nil, "", false, false
 	}
-	if !s.passports.allow("ip:"+clientIP(r), s.caps.passportsPerHour, time.Hour) {
+	if !s.passports.allow(throttleIP(r), s.caps.passportsPerHour, time.Hour) {
 		writeError(w, http.StatusTooManyRequests, "這個網路每小時的驗證次數已達上限，請稍後再試。")
 		return nil, "", false, false
 	}
@@ -829,6 +840,9 @@ func (s *server) readPassport(w http.ResponseWriter, r *http.Request) ([]byte, s
 		if errors.Is(err, errForeign) {
 			s.recordAttempt("foreign", nil)
 			writeError(w, http.StatusUnprocessableEntity, "目前只接受中華民國護照。")
+		} else if errors.Is(err, errNotOrdinary) {
+			s.recordAttempt("not_ordinary", nil)
+			writeError(w, http.StatusUnprocessableEntity, "目前只接受中華民國普通護照，請改用普通護照驗證。")
 		} else if errors.Is(err, errUnderage) {
 			s.recordAttempt("underage", nil)
 			writeError(w, http.StatusUnprocessableEntity, "未滿 13 歲無法建立台社帳號。")
@@ -1157,6 +1171,7 @@ func (s *server) createAccount(w http.ResponseWriter, r *http.Request) {
 		s.removeMedia(removable)
 	}
 	if replacedOldID != 0 {
+		s.publicCache.clear()
 		s.recordAttempt("replaced", id)
 		if len(oldDevices) > 0 {
 			s.notifyDevices(oldDevices, replacedOldID, notice{Title: "台社安全提醒", Body: "有人使用效期更新的新換發護照取代了原本的帳號，舊帳號已停用並登出。", To: map[string]any{"tab": "profile"}})
@@ -1387,7 +1402,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	handle := strings.ToLower(strings.TrimSpace(in.Handle))
-	if !s.logins.allow("ip:"+clientIP(r), s.caps.loginsPerIP, 5*time.Minute) {
+	if !s.logins.allow(throttleIP(r), s.caps.loginsPerIP, 5*time.Minute) {
 		writeError(w, http.StatusTooManyRequests, "嘗試次數太多，請稍後再試。")
 		return
 	}
@@ -1521,7 +1536,7 @@ func parseAssertion(id, userID, clientData, authData, sig []byte) (*protocol.Par
 }
 
 func (s *server) passkeyLoginOptions(w http.ResponseWriter, r *http.Request) {
-	if !s.logins.allow("ip:"+clientIP(r), s.caps.loginsPerIP, 5*time.Minute) {
+	if !s.passkeyLogins.allow(throttleIP(r), s.caps.loginsPerIP, 5*time.Minute) {
 		writeError(w, http.StatusTooManyRequests, "嘗試次數太多，請稍後再試。")
 		return
 	}
@@ -2604,6 +2619,7 @@ func (s *server) deleteAccount(w http.ResponseWriter, r *http.Request, user int6
 		writeError(w, http.StatusInternalServerError, "無法刪除帳號，請稍後再試。")
 		return
 	}
+	s.publicCache.clear()
 	s.removeMedia(removable)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -2613,6 +2629,7 @@ var cscaPEM []byte
 
 var (
 	errForeign           = errors.New("不是台灣的護照")
+	errNotOrdinary       = errors.New("不是普通護照")
 	errUnderage          = errors.New("未滿 13 歲")
 	oidLDSSecurityObject = asn1.ObjectIdentifier{2, 23, 136, 1, 1, 1}
 	oidMessageDigest     = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 4}
@@ -2655,8 +2672,13 @@ func passportID(dg1, sod []byte) (string, string, time.Time, bool, error) {
 		return "", "", none, false, errors.New("DG1 不是護照的 MRZ")
 	}
 	mrz := string(inner.Bytes)
-	if mrz[0] != 'P' || mrz[2:5] != "TWN" {
+	line := mrz[44:]
+	if mrz[0] != 'P' || mrz[2:5] != "TWN" || line[10:13] != "TWN" {
 		return "", "", none, false, errForeign
+	}
+	// 領事事務局已註銷護照名單（資料集 138746）僅收錄國人普通護照，拒絕外交（PD）與公務（PO）護照以免繞過註銷比對
+	if mrz[1] != '<' {
+		return "", "", none, false, errNotOrdinary
 	}
 	sod, _, err = der(sod, 0)
 	if err != nil {
@@ -2827,7 +2849,6 @@ func passportID(dg1, sod []byte) (string, string, time.Time, bool, error) {
 	if !matched {
 		return "", "", none, false, errors.New("DG1 的雜湊對不上 SOD")
 	}
-	line := mrz[44:]
 	loc := time.FixedZone("Asia/Taipei", 8*60*60)
 	birth, err := time.ParseInLocation("060102", line[13:19], loc)
 	if err != nil {
@@ -3794,8 +3815,9 @@ func (s *server) authed(h func(http.ResponseWriter, *http.Request, int64)) http.
 
 func (s *server) open(h func(http.ResponseWriter, *http.Request, int64)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Authorization")
 		if r.Header.Get("Authorization") == "" {
-			if !s.guestReads.allow("ip:"+clientIP(r), s.caps.guestReadsPerMin, time.Minute) {
+			if !s.guestReads.allow(throttleIP(r), s.caps.guestReadsPerMin, time.Minute) {
 				writeError(w, http.StatusTooManyRequests, "讀取太頻繁，請稍後再試。")
 				return
 			}
@@ -3809,7 +3831,7 @@ func (s *server) open(h func(http.ResponseWriter, *http.Request, int64)) http.Ha
 func (s *server) openMedia(h func(http.ResponseWriter, *http.Request, int64)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "" {
-			if !s.guestMedia.allow("ip:"+clientIP(r), s.caps.guestMediaPerMin, time.Minute) {
+			if !s.guestMedia.allow(throttleIP(r), s.caps.guestMediaPerMin, time.Minute) {
 				writeError(w, http.StatusTooManyRequests, "讀取太頻繁，請稍後再試。")
 				return
 			}
@@ -3897,7 +3919,7 @@ func (s *server) findMentions(w http.ResponseWriter, r *http.Request, user int64
 
 func (s *server) checkLookupLimit(w http.ResponseWriter, r *http.Request, viewer int64) bool {
 	if viewer == 0 {
-		if !s.guestLookups.allow("ip:"+clientIP(r), s.caps.guestLookupsPerHr, time.Hour) {
+		if !s.guestLookups.allow(throttleIP(r), s.caps.guestLookupsPerHr, time.Hour) {
 			writeError(w, http.StatusTooManyRequests, "查詢太頻繁，請稍後再試。")
 			return false
 		}
@@ -3915,40 +3937,46 @@ func (s *server) userProfile(w http.ResponseWriter, r *http.Request, viewer int6
 		return
 	}
 	handle := strings.ToLower(r.PathValue("handle"))
-	var id int64
-	var h, displayName, bio, avatar, createdAt string
-	var blocked bool
-	err := s.db.QueryRow(`SELECT u.id, u.handle, u.display_name, u.bio, u.avatar, u.created_at,
-		EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ?1 AND b.target_id = u.id)
-		FROM users u WHERE u.handle = ?2 AND u.suspended_at IS NULL`, viewer, handle).
-		Scan(&id, &h, &displayName, &bio, &avatar, &createdAt, &blocked)
-	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "找不到這個帳號。")
-		return
+	key := ""
+	if viewer == 0 && handleRe.MatchString(handle) {
+		key = "api:user:" + handle
 	}
-	if err != nil {
-		log.Printf("user profile: %v", err)
-		writeError(w, http.StatusInternalServerError, "無法載入個人頁面，請稍後再試。")
-		return
-	}
-	if blocked {
+	s.publicCache.serve(w, r, key, func(w http.ResponseWriter) {
+		var id int64
+		var h, displayName, bio, avatar, createdAt string
+		var blocked bool
+		err := s.db.QueryRow(`SELECT u.id, u.handle, u.display_name, u.bio, u.avatar, u.created_at,
+			EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ?1 AND b.target_id = u.id)
+			FROM users u WHERE u.handle = ?2 AND u.suspended_at IS NULL`, viewer, handle).
+			Scan(&id, &h, &displayName, &bio, &avatar, &createdAt, &blocked)
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "找不到這個帳號。")
+			return
+		}
+		if err != nil {
+			log.Printf("user profile: %v", err)
+			writeError(w, http.StatusInternalServerError, "無法載入個人頁面，請稍後再試。")
+			return
+		}
+		if blocked {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"id":           id,
+				"handle":       h,
+				"display_name": displayName,
+				"blocked":      true,
+			})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"id":           id,
 			"handle":       h,
 			"display_name": displayName,
-			"blocked":      true,
+			"bio":          bio,
+			"avatar":       avatar,
+			"created_at":   createdAt,
+			"verified":     true,
+			"blocked":      false,
 		})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id":           id,
-		"handle":       h,
-		"display_name": displayName,
-		"bio":          bio,
-		"avatar":       avatar,
-		"created_at":   createdAt,
-		"verified":     true,
-		"blocked":      false,
 	})
 }
 
@@ -3956,38 +3984,56 @@ func (s *server) userPosts(w http.ResponseWriter, r *http.Request, viewer int64)
 	if !s.checkLookupLimit(w, r, viewer) {
 		return
 	}
-	var uid int64
-	var blocked bool
-	err := s.db.QueryRow(`SELECT u.id, EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ?1 AND b.target_id = u.id)
-		FROM users u WHERE u.handle = ?2 AND u.suspended_at IS NULL`, viewer, strings.ToLower(r.PathValue("handle"))).Scan(&uid, &blocked)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "找不到這個帳號。")
-		return
+	handle := strings.ToLower(r.PathValue("handle"))
+	key := ""
+	if viewer == 0 && handleRe.MatchString(handle) {
+		if after := strings.TrimSpace(r.URL.Query().Get("after")); len(after) <= 40 {
+			key = "api:user_posts:" + handle + ":" + after
+		}
 	}
-	if blocked {
-		writeJSON(w, http.StatusOK, map[string]any{"posts": []forumPost{}, "next": ""})
-		return
-	}
-	s.forumList(w, r, forumColumns+`, p.id`+forumFrom+` WHERE p.author_id = ?4 AND p.parent_id IS NULL AND `+forumActive+` AND p.id < ?2 ORDER BY p.id DESC LIMIT ?3`, math.MaxInt64, viewer, uid)
+	s.publicCache.serve(w, r, key, func(w http.ResponseWriter) {
+		var uid int64
+		var blocked bool
+		err := s.db.QueryRow(`SELECT u.id, EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ?1 AND b.target_id = u.id)
+			FROM users u WHERE u.handle = ?2 AND u.suspended_at IS NULL`, viewer, handle).Scan(&uid, &blocked)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "找不到這個帳號。")
+			return
+		}
+		if blocked {
+			writeJSON(w, http.StatusOK, map[string]any{"posts": []forumPost{}, "next": ""})
+			return
+		}
+		s.forumList(w, r, forumColumns+`, p.id`+forumFrom+` WHERE p.author_id = ?4 AND p.parent_id IS NULL AND `+forumActive+` AND p.id < ?2 ORDER BY p.id DESC LIMIT ?3`, math.MaxInt64, viewer, uid)
+	})
 }
 
 func (s *server) userReplies(w http.ResponseWriter, r *http.Request, viewer int64) {
 	if !s.checkLookupLimit(w, r, viewer) {
 		return
 	}
-	var uid int64
-	var blocked bool
-	err := s.db.QueryRow(`SELECT u.id, EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ?1 AND b.target_id = u.id)
-		FROM users u WHERE u.handle = ?2 AND u.suspended_at IS NULL`, viewer, strings.ToLower(r.PathValue("handle"))).Scan(&uid, &blocked)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "找不到這個帳號。")
-		return
+	handle := strings.ToLower(r.PathValue("handle"))
+	key := ""
+	if viewer == 0 && handleRe.MatchString(handle) {
+		if after := strings.TrimSpace(r.URL.Query().Get("after")); len(after) <= 40 {
+			key = "api:user_replies:" + handle + ":" + after
+		}
 	}
-	if blocked {
-		writeJSON(w, http.StatusOK, map[string]any{"posts": []forumPost{}, "next": ""})
-		return
-	}
-	s.forumList(w, r, forumColumns+`, p.id`+forumFrom+` WHERE p.author_id = ?4 AND p.parent_id IS NOT NULL AND `+forumActive+` AND p.id < ?2 ORDER BY p.id DESC LIMIT ?3`, math.MaxInt64, viewer, uid)
+	s.publicCache.serve(w, r, key, func(w http.ResponseWriter) {
+		var uid int64
+		var blocked bool
+		err := s.db.QueryRow(`SELECT u.id, EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ?1 AND b.target_id = u.id)
+			FROM users u WHERE u.handle = ?2 AND u.suspended_at IS NULL`, viewer, handle).Scan(&uid, &blocked)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "找不到這個帳號。")
+			return
+		}
+		if blocked {
+			writeJSON(w, http.StatusOK, map[string]any{"posts": []forumPost{}, "next": ""})
+			return
+		}
+		s.forumList(w, r, forumColumns+`, p.id`+forumFrom+` WHERE p.author_id = ?4 AND p.parent_id IS NOT NULL AND `+forumActive+` AND p.id < ?2 ORDER BY p.id DESC LIMIT ?3`, math.MaxInt64, viewer, uid)
+	})
 }
 
 func (s *server) blockList(w http.ResponseWriter, r *http.Request, user int64) {
@@ -4115,9 +4161,9 @@ const (
 		WHEN EXISTS (SELECT 1 FROM blocks blk WHERE blk.user_id = ?1 AND blk.target_id = p.author_id) THEN 'blocked'
 		ELSE 'active' END`
 	forumVisibleExpr = `(` + forumActive + ` AND ` + forumUnblocked + `)`
-	forumCommenters  = `(SELECT count(DISTINCT c.author_id) FROM forum_posts c JOIN users cu ON cu.id = c.author_id
+	forumCommenters = `CASE WHEN p.parent_id IS NOT NULL OR p.replies = 0 THEN 0 ELSE (SELECT count(DISTINCT c.author_id) FROM forum_posts c JOIN users cu ON cu.id = c.author_id
 		WHERE c.root_id = p.id AND c.author_id IS NOT NULL AND c.author_id != p.author_id
-			AND c.deleted_at IS NULL AND c.removed_at IS NULL AND c.hidden_at IS NULL AND cu.suspended_at IS NULL)`
+			AND c.deleted_at IS NULL AND c.removed_at IS NULL AND c.hidden_at IS NULL AND cu.suspended_at IS NULL) END`
 )
 
 const forumColumns = `SELECT p.id, COALESCE(p.code, ''), COALESCE(p.parent_id, 0), p.root_id, COALESCE(rp.code, ''), p.board_id,
@@ -4350,16 +4396,15 @@ func windowCutoff(win string) string {
 }
 
 func (s *server) readRankedPosts(r *http.Request, viewer, boardID int64, sortBy, win string) ([]forumPost, string, error) {
-	scoreCol := "likes"
-	if sortBy == "discussed" {
-		scoreCol = "commenters"
-	}
 	cutoff := windowCutoff(win)
 	afterScore, afterID := int64(math.MaxInt64), int64(math.MaxInt64)
 	if v := r.URL.Query().Get("after"); v != "" {
 		_, _ = fmt.Sscanf(v, "%d:%d", &afterScore, &afterID)
 	}
-	where := `p.parent_id IS NULL AND ` + forumVisibleExpr
+	where := `p.parent_id IS NULL AND ` + forumActive
+	if viewer > 0 {
+		where = `p.parent_id IS NULL AND ` + forumVisibleExpr
+	}
 	args := []any{viewer}
 	if boardID > 0 {
 		args = append(args, boardID)
@@ -4373,9 +4418,29 @@ func (s *server) readRankedPosts(r *http.Request, viewer, boardID int64, sortBy,
 	}
 	sIdx := len(args) + 1
 	args = append(args, afterScore, afterID, forumPage+1)
-	query := `WITH ranked AS (` + forumColumns + forumFrom + ` WHERE ` + where + `)
-		SELECT *, ` + scoreCol + ` FROM ranked WHERE (` + scoreCol + ` < ?` + strconv.Itoa(sIdx) + ` OR (` + scoreCol + ` = ?` + strconv.Itoa(sIdx) + ` AND id < ?` + strconv.Itoa(sIdx+1) + `))
-		ORDER BY ` + scoreCol + ` DESC, id DESC LIMIT ?` + strconv.Itoa(sIdx+2)
+	var query string
+	if sortBy == "discussed" {
+		// 先在最精簡的主文表計算留言人數並取前 31 篇，最後再組完整欄位，避免排序前展開所有關聯表
+		query = `WITH scored AS (
+			SELECT p.id, ` + forumCommenters + ` AS score
+			FROM forum_posts p LEFT JOIN users u ON u.id = p.author_id
+			WHERE ` + where + `
+		), top_ids AS (
+			SELECT id, score FROM scored
+			WHERE score < ?` + strconv.Itoa(sIdx) + ` OR (score = ?` + strconv.Itoa(sIdx) + ` AND id < ?` + strconv.Itoa(sIdx+1) + `)
+			ORDER BY score DESC, id DESC LIMIT ?` + strconv.Itoa(sIdx+2) + `
+		) ` + forumColumns + `, top_ids.score` + forumFrom + ` JOIN top_ids ON top_ids.id = p.id
+		ORDER BY top_ids.score DESC, p.id DESC`
+	} else {
+		// 按愛心排序先取前 31 篇 ID，最後才對勝出列算 commenters 與其餘欄位
+		query = `WITH top_ids AS (
+			SELECT p.id, p.likes AS score
+			FROM forum_posts p LEFT JOIN users u ON u.id = p.author_id
+			WHERE ` + where + ` AND (p.likes < ?` + strconv.Itoa(sIdx) + ` OR (p.likes = ?` + strconv.Itoa(sIdx) + ` AND p.id < ?` + strconv.Itoa(sIdx+1) + `))
+			ORDER BY p.likes DESC, p.id DESC LIMIT ?` + strconv.Itoa(sIdx+2) + `
+		) ` + forumColumns + `, top_ids.score` + forumFrom + ` JOIN top_ids ON top_ids.id = p.id
+		ORDER BY top_ids.score DESC, p.id DESC`
+	}
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, "", err
@@ -4410,72 +4475,99 @@ func (s *server) forumHot(w http.ResponseWriter, r *http.Request, viewer int64) 
 		sortBy = "likes"
 	}
 	win := cleanHotWindow(r.URL.Query().Get("window"))
-	posts, next, err := s.readRankedPosts(r, viewer, 0, sortBy, win)
-	if err != nil {
-		log.Printf("forum hot: %v", err)
-		writeError(w, http.StatusInternalServerError, "無法讀取熱門貼文，請稍後再試。")
-		return
+	key := ""
+	if viewer == 0 {
+		if after := strings.TrimSpace(r.URL.Query().Get("after")); len(after) <= 40 {
+			key = "api:hot:" + sortBy + ":" + win + ":" + after
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"posts": posts, "next": next})
+	s.publicCache.serve(w, r, key, func(w http.ResponseWriter) {
+		posts, next, err := s.readRankedPosts(r, viewer, 0, sortBy, win)
+		if err != nil {
+			log.Printf("forum hot: %v", err)
+			writeError(w, http.StatusInternalServerError, "無法讀取熱門貼文，請稍後再試。")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"posts": posts, "next": next})
+	})
 }
 
 func (s *server) forumBoards(w http.ResponseWriter, r *http.Request, viewer int64) {
-	rows, err := s.db.Query(`SELECT b.id, b.slug, b.name, b.description,
-		f.user_id IS NOT NULL,
-		h.user_id IS NOT NULL,
-		CASE WHEN ?1 != 0 AND f.user_id IS NOT NULL THEN EXISTS (
-			SELECT 1 FROM forum_posts p JOIN users u ON u.id = p.author_id
-			WHERE p.board_id = b.id AND p.parent_id IS NULL AND `+forumActive+` AND `+forumUnblocked+`
-				AND p.author_id != ?1 AND p.created_at > f.last_visited_at
-		) ELSE 0 END
-		FROM forum_boards b
-		LEFT JOIN forum_subscriptions f ON f.board_id = b.id AND f.user_id = ?1
-		LEFT JOIN hidden_boards h ON h.board_id = b.id AND h.user_id = ?1
-		ORDER BY b.sort_order, b.id`, viewer)
-	if err != nil {
-		log.Printf("forum boards: %v", err)
-		writeError(w, http.StatusInternalServerError, "無法讀取社群，請稍後再試。")
-		return
+	key := ""
+	if viewer == 0 {
+		key = "api:boards"
 	}
-	defer rows.Close()
-	boards := []forumBoard{}
-	for rows.Next() {
-		var b forumBoard
-		if err := rows.Scan(&b.ID, &b.Slug, &b.Name, &b.Description, &b.Subscribed, &b.Hidden, &b.HasNew); err != nil {
+	s.publicCache.serve(w, r, key, func(w http.ResponseWriter) {
+		rows, err := s.db.Query(`SELECT b.id, b.slug, b.name, b.description,
+			f.user_id IS NOT NULL,
+			h.user_id IS NOT NULL,
+			CASE WHEN ?1 != 0 AND f.user_id IS NOT NULL THEN EXISTS (
+				SELECT 1 FROM forum_posts p JOIN users u ON u.id = p.author_id
+				WHERE p.board_id = b.id AND p.parent_id IS NULL AND `+forumActive+` AND `+forumUnblocked+`
+					AND p.author_id != ?1 AND p.created_at > f.last_visited_at
+			) ELSE 0 END
+			FROM forum_boards b
+			LEFT JOIN forum_subscriptions f ON f.board_id = b.id AND f.user_id = ?1
+			LEFT JOIN hidden_boards h ON h.board_id = b.id AND h.user_id = ?1
+			ORDER BY b.sort_order, b.id`, viewer)
+		if err != nil {
 			log.Printf("forum boards: %v", err)
 			writeError(w, http.StatusInternalServerError, "無法讀取社群，請稍後再試。")
 			return
 		}
-		boards = append(boards, b)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"boards": boards})
+		defer rows.Close()
+		boards := []forumBoard{}
+		for rows.Next() {
+			var b forumBoard
+			if err := rows.Scan(&b.ID, &b.Slug, &b.Name, &b.Description, &b.Subscribed, &b.Hidden, &b.HasNew); err != nil {
+				log.Printf("forum boards: %v", err)
+				writeError(w, http.StatusInternalServerError, "無法讀取社群，請稍後再試。")
+				return
+			}
+			boards = append(boards, b)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"boards": boards})
+	})
 }
 
 func (s *server) forumBoardPosts(w http.ResponseWriter, r *http.Request, viewer int64) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	var there bool
-	_ = s.db.QueryRow(`SELECT 1 FROM forum_boards WHERE id = ?`, id).Scan(&there)
-	if !there {
-		writeError(w, http.StatusNotFound, "找不到這個社群。")
-		return
-	}
-	if viewer > 0 && r.URL.Query().Get("after") == "" {
-		_, _ = s.db.Exec(`UPDATE forum_subscriptions SET last_visited_at = ? WHERE user_id = ? AND board_id = ?`, now(), viewer, id)
-	}
 	sortBy := cmp.Or(r.URL.Query().Get("sort"), "latest")
+	win := ""
 	if sortBy == "likes" || sortBy == "discussed" {
-		win := cleanWindow(r.URL.Query().Get("window"))
-		posts, next, err := s.readRankedPosts(r, viewer, id, sortBy, win)
-		if err != nil {
-			log.Printf("forum board ranked: %v", err)
-			writeError(w, http.StatusInternalServerError, "無法讀取貼文，請稍後再試。")
+		win = cleanWindow(r.URL.Query().Get("window"))
+	} else {
+		sortBy = "latest"
+	}
+	key := ""
+	if viewer == 0 && id > 0 {
+		if after := strings.TrimSpace(r.URL.Query().Get("after")); len(after) <= 40 {
+			key = "api:board:" + strconv.FormatInt(id, 10) + ":" + sortBy + ":" + win + ":" + after
+		}
+	}
+	s.publicCache.serve(w, r, key, func(w http.ResponseWriter) {
+		var there bool
+		_ = s.db.QueryRow(`SELECT 1 FROM forum_boards WHERE id = ?`, id).Scan(&there)
+		if !there {
+			writeError(w, http.StatusNotFound, "找不到這個社群。")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"posts": posts, "next": next})
-		return
-	}
-	const q = forumColumns + `, p.id` + forumFrom + ` WHERE p.board_id = ?4 AND p.parent_id IS NULL AND ` + forumVisibleExpr + ` AND p.id < ?2 ORDER BY p.id DESC LIMIT ?3`
-	s.forumList(w, r, q, math.MaxInt64, viewer, id)
+		if viewer > 0 && r.URL.Query().Get("after") == "" {
+			_, _ = s.db.Exec(`UPDATE forum_subscriptions SET last_visited_at = ? WHERE user_id = ? AND board_id = ?`, now(), viewer, id)
+		}
+		if sortBy == "likes" || sortBy == "discussed" {
+			posts, next, err := s.readRankedPosts(r, viewer, id, sortBy, win)
+			if err != nil {
+				log.Printf("forum board ranked: %v", err)
+				writeError(w, http.StatusInternalServerError, "無法讀取貼文，請稍後再試。")
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"posts": posts, "next": next})
+			return
+		}
+		const q = forumColumns + `, p.id` + forumFrom + ` WHERE p.board_id = ?4 AND p.parent_id IS NULL AND ` + forumVisibleExpr + ` AND p.id < ?2 ORDER BY p.id DESC LIMIT ?3`
+		s.forumList(w, r, q, math.MaxInt64, viewer, id)
+	})
 }
 
 func (s *server) forumSubscribe(w http.ResponseWriter, r *http.Request, user int64) {
@@ -4559,39 +4651,45 @@ func (s *server) readAncestors(viewer, postID, rootID int64) []forumPost {
 
 func (s *server) forumPost(w http.ResponseWriter, r *http.Request, viewer int64) {
 	raw := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
-	var p forumPost
-	var err error
-	byInt := false
-	if id, perr := strconv.ParseInt(raw, 10, 64); perr == nil && id > 0 {
-		byInt = true
-		p, err = scanForum(s.db.QueryRow(forumColumns+forumFrom+` WHERE p.id = ?2`, viewer, id))
-	} else if postCodeRe.MatchString(raw) {
-		p, err = scanForum(s.db.QueryRow(forumColumns+forumFrom+` WHERE p.code = ?2`, viewer, raw))
-	} else {
-		err = sql.ErrNoRows
+	key := ""
+	if viewer == 0 && len(raw) <= 20 && raw != "" {
+		key = "api:post:" + raw
 	}
-	if err != nil {
-		writeError(w, http.StatusNotFound, "找不到這篇貼文。")
-		return
-	}
-	// 未登入訪客不可靠循序整數 ID 掃描已刪除或停權的孤兒空殼，須經分享短碼讀取；已下架或暫時隱藏的處置空殼不含作者資訊，允許開啟顯示透明紀錄
-	if byInt && viewer == 0 && p.State != "active" && p.State != "removed" && p.State != "hidden" && p.Replies == 0 {
-		writeError(w, http.StatusNotFound, "找不到這篇貼文。")
-		return
-	}
-	var ancestors []forumPost
-	if p.ParentID != 0 {
-		ancestors = s.readAncestors(viewer, p.ID, p.RootID)
-	}
-	all := make([]forumPost, 0, 1+len(ancestors))
-	all = append(all, p)
-	all = append(all, ancestors...)
-	s.fillForum(all)
-	p = all[0]
-	if len(all) > 1 {
-		p.Ancestors = all[1:]
-	}
-	writeJSON(w, http.StatusOK, p)
+	s.publicCache.serve(w, r, key, func(w http.ResponseWriter) {
+		var p forumPost
+		var err error
+		byInt := false
+		if id, perr := strconv.ParseInt(raw, 10, 64); perr == nil && id > 0 {
+			byInt = true
+			p, err = scanForum(s.db.QueryRow(forumColumns+forumFrom+` WHERE p.id = ?2`, viewer, id))
+		} else if postCodeRe.MatchString(raw) {
+			p, err = scanForum(s.db.QueryRow(forumColumns+forumFrom+` WHERE p.code = ?2`, viewer, raw))
+		} else {
+			err = sql.ErrNoRows
+		}
+		if err != nil {
+			writeError(w, http.StatusNotFound, "找不到這篇貼文。")
+			return
+		}
+		// 未登入訪客不可靠循序整數 ID 掃描已刪除或停權的孤兒空殼，須經分享短碼讀取；已下架或暫時隱藏的處置空殼不含作者資訊，允許開啟顯示透明紀錄
+		if byInt && viewer == 0 && p.State != "active" && p.State != "removed" && p.State != "hidden" && p.Replies == 0 {
+			writeError(w, http.StatusNotFound, "找不到這篇貼文。")
+			return
+		}
+		var ancestors []forumPost
+		if p.ParentID != 0 {
+			ancestors = s.readAncestors(viewer, p.ID, p.RootID)
+		}
+		all := make([]forumPost, 0, 1+len(ancestors))
+		all = append(all, p)
+		all = append(all, ancestors...)
+		s.fillForum(all)
+		p = all[0]
+		if len(all) > 1 {
+			p.Ancestors = all[1:]
+		}
+		writeJSON(w, http.StatusOK, p)
+	})
 }
 
 // 底下無子回覆的已刪、停權或已封鎖留言直接隱藏；遭平台下架、暫時隱藏或底下還有回覆的空殼保留
@@ -4666,26 +4764,38 @@ func (s *server) readReplies(r *http.Request, viewer, targetID int64, sortBy str
 
 func (s *server) forumReplies(w http.ResponseWriter, r *http.Request, viewer int64) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if viewer == 0 {
-		var replies int
-		var viewable bool
-		if err := s.db.QueryRow(`SELECT p.replies, (`+forumActive+` OR p.removed_at IS NOT NULL OR p.hidden_at IS NOT NULL) FROM forum_posts p LEFT JOIN users u ON u.id = p.author_id WHERE p.id = ?`, id).
-			Scan(&replies, &viewable); err != nil || (!viewable && replies == 0) {
+	sortBy := r.URL.Query().Get("sort")
+	if sortBy != "likes" && sortBy != "oldest" && sortBy != "newest" {
+		sortBy = ""
+	}
+	key := ""
+	if viewer == 0 && id > 0 {
+		if after := strings.TrimSpace(r.URL.Query().Get("after")); len(after) <= 40 {
+			key = "api:replies:" + strconv.FormatInt(id, 10) + ":" + sortBy + ":" + after
+		}
+	}
+	s.publicCache.serve(w, r, key, func(w http.ResponseWriter) {
+		if viewer == 0 {
+			var replies int
+			var viewable bool
+			if err := s.db.QueryRow(`SELECT p.replies, (`+forumActive+` OR p.removed_at IS NOT NULL OR p.hidden_at IS NOT NULL) FROM forum_posts p LEFT JOIN users u ON u.id = p.author_id WHERE p.id = ?`, id).
+				Scan(&replies, &viewable); err != nil || (!viewable && replies == 0) {
+				writeError(w, http.StatusNotFound, "找不到這篇貼文。")
+				return
+			}
+		}
+		posts, next, err := s.readReplies(r, viewer, id, sortBy)
+		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "找不到這篇貼文。")
 			return
 		}
-	}
-	posts, next, err := s.readReplies(r, viewer, id, r.URL.Query().Get("sort"))
-	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "找不到這篇貼文。")
-		return
-	}
-	if err != nil {
-		log.Printf("forum replies: %v", err)
-		writeError(w, http.StatusInternalServerError, "無法讀取留言，請稍後再試。")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"posts": posts, "next": next})
+		if err != nil {
+			log.Printf("forum replies: %v", err)
+			writeError(w, http.StatusInternalServerError, "無法讀取留言，請稍後再試。")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"posts": posts, "next": next})
+	})
 }
 
 func (s *server) forumSaved(w http.ResponseWriter, r *http.Request, user int64) {
@@ -5214,27 +5324,33 @@ type forumEditRecord struct {
 
 func (s *server) forumEdits(w http.ResponseWriter, r *http.Request, viewer int64) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	var ok bool
-	_ = s.db.QueryRow(`SELECT 1 FROM forum_posts p LEFT JOIN users u ON u.id = p.author_id WHERE p.id = ?2 AND `+forumVisibleExpr, viewer, id).Scan(&ok)
-	if !ok {
-		writeError(w, http.StatusNotFound, "找不到這篇貼文。")
-		return
+	key := ""
+	if viewer == 0 && id > 0 {
+		key = "api:edits:" + strconv.FormatInt(id, 10)
 	}
-	rows, err := s.db.Query(`SELECT id, title, text, media_changed, edited_at FROM forum_edits WHERE post_id = ? ORDER BY id DESC LIMIT 100`, id)
-	if err != nil {
-		log.Printf("forum edits: %v", err)
-		writeError(w, http.StatusInternalServerError, "無法讀取編輯紀錄，請稍後再試。")
-		return
-	}
-	defer rows.Close()
-	list := []forumEditRecord{}
-	for rows.Next() {
-		var e forumEditRecord
-		if rows.Scan(&e.ID, &e.Title, &e.Text, &e.MediaChanged, &e.EditedAt) == nil {
-			list = append(list, e)
+	s.publicCache.serve(w, r, key, func(w http.ResponseWriter) {
+		var ok bool
+		_ = s.db.QueryRow(`SELECT 1 FROM forum_posts p LEFT JOIN users u ON u.id = p.author_id WHERE p.id = ?2 AND `+forumVisibleExpr, viewer, id).Scan(&ok)
+		if !ok {
+			writeError(w, http.StatusNotFound, "找不到這篇貼文。")
+			return
 		}
-	}
-	writeJSON(w, http.StatusOK, list)
+		rows, err := s.db.Query(`SELECT id, title, text, media_changed, edited_at FROM forum_edits WHERE post_id = ? ORDER BY id DESC LIMIT 100`, id)
+		if err != nil {
+			log.Printf("forum edits: %v", err)
+			writeError(w, http.StatusInternalServerError, "無法讀取編輯紀錄，請稍後再試。")
+			return
+		}
+		defer rows.Close()
+		list := []forumEditRecord{}
+		for rows.Next() {
+			var e forumEditRecord
+			if rows.Scan(&e.ID, &e.Title, &e.Text, &e.MediaChanged, &e.EditedAt) == nil {
+				list = append(list, e)
+			}
+		}
+		writeJSON(w, http.StatusOK, list)
+	})
 }
 
 func (s *server) forumDelete(w http.ResponseWriter, r *http.Request, user int64) {
@@ -5299,6 +5415,7 @@ func (s *server) forumDelete(w http.ResponseWriter, r *http.Request, user int64)
 		writeError(w, http.StatusNotFound, "找不到這篇貼文。")
 		return
 	}
+	s.publicCache.clear()
 	s.removeMedia(removable)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -5855,7 +5972,7 @@ func (s *server) myAppeals(w http.ResponseWriter, r *http.Request, user int64) {
 }
 
 func (s *server) appealStatus(w http.ResponseWriter, r *http.Request) {
-	if !s.logins.allow("ip:"+clientIP(r), s.caps.loginsPerIP, 5*time.Minute) {
+	if !s.logins.allow(throttleIP(r), s.caps.loginsPerIP, 5*time.Minute) {
 		writeError(w, http.StatusTooManyRequests, "嘗試次數太多，請稍後再試。")
 		return
 	}
@@ -5869,7 +5986,7 @@ func (s *server) appealStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) submitAppeal(w http.ResponseWriter, r *http.Request) {
-	if !s.logins.allow("ip:"+clientIP(r), s.caps.loginsPerIP, 5*time.Minute) {
+	if !s.logins.allow(throttleIP(r), s.caps.loginsPerIP, 5*time.Minute) {
 		writeError(w, http.StatusTooManyRequests, "嘗試次數太多，請稍後再試。")
 		return
 	}
@@ -5969,6 +6086,26 @@ func (s *server) uploadMedia(w http.ResponseWriter, r *http.Request, user int64)
 	if !s.checkNotMuted(w, user) {
 		return
 	}
+	if !s.uploadBurst.allow(fmt.Sprint("user:", user), max(s.caps.uploadsPerDay, 10), 10*time.Minute) {
+		writeError(w, http.StatusTooManyRequests, "操作太頻繁，請稍後再試。")
+		return
+	}
+	// 每帳號同時限一筆上傳，避免單一帳號開 4 個慢速連線佔滿全站 uploads 佇列
+	s.uploadUsersMu.Lock()
+	busy := s.uploadUsers[user]
+	if !busy {
+		s.uploadUsers[user] = true
+	}
+	s.uploadUsersMu.Unlock()
+	if busy {
+		writeError(w, http.StatusTooManyRequests, "上一張圖片還在處理中，請稍後再試。")
+		return
+	}
+	defer func() {
+		s.uploadUsersMu.Lock()
+		delete(s.uploadUsers, user)
+		s.uploadUsersMu.Unlock()
+	}()
 	select {
 	case s.uploads <- struct{}{}:
 		defer func() { <-s.uploads }()
@@ -6030,15 +6167,24 @@ func (s *server) uploadMedia(w http.ResponseWriter, r *http.Request, user int64)
 			return
 		}
 	}
+	if _, _, err := image.Decode(bytes.NewReader(buf)); err != nil {
+		writeError(w, http.StatusBadRequest, "圖片檔案格式受損，請重新選擇圖片。")
+		return
+	}
 	if !s.uploadAttempts.allow(fmt.Sprint("user:", user), s.caps.uploadsPerDay, 24*time.Hour) {
 		writeError(w, http.StatusTooManyRequests, "今天上傳的圖片太多了，請明天再試。")
 		return
 	}
 	bad, err := s.scanMedia(buf)
 	if err != nil {
-		s.uploadAttempts.refund(fmt.Sprint("user:", user))
 		log.Printf("scan media: %v", err)
-		writeError(w, http.StatusServiceUnavailable, "目前無法檢查圖片，請稍後再試。")
+		var awsErr *awsHTTPError
+		if errors.As(err, &awsErr) && awsErr.status >= 400 && awsErr.status < 500 && awsErr.status != http.StatusTooManyRequests {
+			writeError(w, http.StatusBadRequest, "圖片無法處理，請改用其他圖片。")
+		} else {
+			s.uploadAttempts.refund(fmt.Sprint("user:", user))
+			writeError(w, http.StatusServiceUnavailable, "目前無法檢查圖片，請稍後再試。")
+		}
 		return
 	}
 	if bad {
@@ -6216,9 +6362,19 @@ func (b *bucket) request(service, region, method, target string, header map[stri
 	defer res.Body.Close()
 	out, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if err == nil && res.StatusCode/100 != 2 {
-		err = fmt.Errorf("%s %s %s: %d %.512s", service, method, req.URL.Path, res.StatusCode, out)
+		err = &awsHTTPError{service: service, method: method, path: req.URL.Path, status: res.StatusCode, body: out}
 	}
 	return out, err
+}
+
+type awsHTTPError struct {
+	service, method, path string
+	status                int
+	body                  []byte
+}
+
+func (e *awsHTTPError) Error() string {
+	return fmt.Sprintf("%s %s %s: %d %.512s", e.service, e.method, e.path, e.status, e.body)
 }
 
 func (b *bucket) send(method, name, contentType string, body []byte) error {
@@ -7260,7 +7416,7 @@ func ago(at string) string {
 }
 
 func (s *server) webHome(w http.ResponseWriter, r *http.Request) {
-	if !s.guestReads.allow("ip:"+clientIP(r), s.caps.guestReadsPerMin, time.Minute) {
+	if !s.guestReads.allow(throttleIP(r), s.caps.guestReadsPerMin, time.Minute) {
 		s.render(w, r, webError, http.StatusTooManyRequests, webView{Title: "讀取太頻繁", Message: "請稍等一會兒再重新整理。"})
 		return
 	}
@@ -7269,89 +7425,106 @@ func (s *server) webHome(w http.ResponseWriter, r *http.Request) {
 		sortBy = "likes"
 	}
 	win := cleanHotWindow(r.URL.Query().Get("window"))
-	posts, next, err := s.readRankedPosts(r, 0, 0, sortBy, win)
-	if err != nil {
-		log.Printf("web home: %v", err)
-		s.render(w, r, webError, http.StatusInternalServerError, webView{Title: "暫時無法讀取", Message: "無法讀取貼文，請稍後再試。"})
-		return
+	key := ""
+	if after := strings.TrimSpace(r.URL.Query().Get("after")); len(after) <= 40 {
+		key = "web:hot:" + sortBy + ":" + win + ":" + after
 	}
-	s.render(w, r, webList, http.StatusOK, webView{
-		Title:     "熱門",
-		OGTitle:   "台社熱門｜台灣人自己的社群",
-		MetaDesc:  "台灣人的公開社群，驗證台灣人身分，沒有廣告、沒有猜你喜歡的演算法。",
-		Sort:      sortBy,
-		Window:    win,
-		BasePath:  "/hot",
-		Posts:     posts,
-		Next:      next,
-		FirstPage: r.URL.Query().Get("after") == "",
-		Empty:     "這段時間還沒有熱門貼文",
+	s.publicCache.serve(w, r, key, func(w http.ResponseWriter) {
+		posts, next, err := s.readRankedPosts(r, 0, 0, sortBy, win)
+		if err != nil {
+			log.Printf("web home: %v", err)
+			s.render(w, r, webError, http.StatusInternalServerError, webView{Title: "暫時無法讀取", Message: "無法讀取貼文，請稍後再試。"})
+			return
+		}
+		s.render(w, r, webList, http.StatusOK, webView{
+			Title:     "熱門",
+			OGTitle:   "台社熱門｜台灣人自己的社群",
+			MetaDesc:  "台灣人的公開社群，驗證台灣人身分，沒有廣告、沒有猜你喜歡的演算法。",
+			Sort:      sortBy,
+			Window:    win,
+			BasePath:  "/hot",
+			Posts:     posts,
+			Next:      next,
+			FirstPage: r.URL.Query().Get("after") == "",
+			Empty:     "這段時間還沒有熱門貼文",
+		})
 	})
 }
 
 func (s *server) webBoard(w http.ResponseWriter, r *http.Request) {
-	if !s.guestReads.allow("ip:"+clientIP(r), s.caps.guestReadsPerMin, time.Minute) {
+	if !s.guestReads.allow(throttleIP(r), s.caps.guestReadsPerMin, time.Minute) {
 		s.render(w, r, webError, http.StatusTooManyRequests, webView{Title: "讀取太頻繁", Message: "請稍等一會兒再重新整理。"})
 		return
 	}
 	raw := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
-	var id int64
-	var slug, name, desc string
-	err := s.db.QueryRow(`SELECT id, slug, name, description FROM forum_boards WHERE slug = ?`, raw).Scan(&id, &slug, &name, &desc)
-	if err != nil {
-		if num, perr := strconv.ParseInt(raw, 10, 64); perr == nil && num > 0 {
-			if s.db.QueryRow(`SELECT slug FROM forum_boards WHERE id = ?`, num).Scan(&slug) == nil && slug != "" {
-				target := "/b/" + slug
-				if r.URL.RawQuery != "" {
-					target += "?" + r.URL.RawQuery
-				}
-				http.Redirect(w, r, target, http.StatusMovedPermanently)
-				return
-			}
-		}
-		s.render(w, r, webError, http.StatusNotFound, webView{Title: "找不到這個社群", Message: "這個社群不存在，或名稱有誤。"})
-		return
-	}
 	sortBy := cmp.Or(r.URL.Query().Get("sort"), "latest")
 	win := ""
-	var posts []forumPost
-	var next string
 	if sortBy == "likes" || sortBy == "discussed" {
 		win = cleanWindow(r.URL.Query().Get("window"))
-		posts, next, err = s.readRankedPosts(r, 0, id, sortBy, win)
 	} else {
 		sortBy = "latest"
-		const q = forumColumns + `, p.id` + forumFrom + ` WHERE p.board_id = ?4 AND p.parent_id IS NULL AND ` + forumVisibleExpr + ` AND p.id < ?2 ORDER BY p.id DESC LIMIT ?3`
-		posts, next, err = s.forumRead(r, q, math.MaxInt64, 0, id)
 	}
-	if err != nil {
-		log.Printf("web board: %v", err)
-		s.render(w, r, webError, http.StatusInternalServerError, webView{Title: "暫時無法讀取", Message: "無法讀取貼文，請稍後再試。"})
-		return
+	key := ""
+	if raw != "" && len(raw) <= 40 {
+		if after := strings.TrimSpace(r.URL.Query().Get("after")); len(after) <= 40 {
+			key = "web:board:" + raw + ":" + sortBy + ":" + win + ":" + after
+		}
 	}
-	empty := "這個社群還沒有貼文"
-	if sortBy != "latest" && win != "all" {
-		empty = "這個區間還沒有貼文"
-	}
-	s.render(w, r, webList, http.StatusOK, webView{
-		Title:       name,
-		Description: desc,
-		OGTitle:     name + "｜台社",
-		MetaDesc:    cmp.Or(desc, "台社「"+name+"」主題空間公開討論。"),
-		BoardSlug:   slug,
-		Here:        id,
-		Sort:        sortBy,
-		Window:      win,
-		BasePath:    "/b/" + slug,
-		Posts:       posts,
-		Next:        next,
-		FirstPage:   r.URL.Query().Get("after") == "",
-		Empty:       empty,
+	s.publicCache.serve(w, r, key, func(w http.ResponseWriter) {
+		var id int64
+		var slug, name, desc string
+		err := s.db.QueryRow(`SELECT id, slug, name, description FROM forum_boards WHERE slug = ?`, raw).Scan(&id, &slug, &name, &desc)
+		if err != nil {
+			if num, perr := strconv.ParseInt(raw, 10, 64); perr == nil && num > 0 {
+				if s.db.QueryRow(`SELECT slug FROM forum_boards WHERE id = ?`, num).Scan(&slug) == nil && slug != "" {
+					target := "/b/" + slug
+					if r.URL.RawQuery != "" {
+						target += "?" + r.URL.RawQuery
+					}
+					http.Redirect(w, r, target, http.StatusMovedPermanently)
+					return
+				}
+			}
+			s.render(w, r, webError, http.StatusNotFound, webView{Title: "找不到這個社群", Message: "這個社群不存在，或名稱有誤。"})
+			return
+		}
+		var posts []forumPost
+		var next string
+		if sortBy == "likes" || sortBy == "discussed" {
+			posts, next, err = s.readRankedPosts(r, 0, id, sortBy, win)
+		} else {
+			const q = forumColumns + `, p.id` + forumFrom + ` WHERE p.board_id = ?4 AND p.parent_id IS NULL AND ` + forumVisibleExpr + ` AND p.id < ?2 ORDER BY p.id DESC LIMIT ?3`
+			posts, next, err = s.forumRead(r, q, math.MaxInt64, 0, id)
+		}
+		if err != nil {
+			log.Printf("web board: %v", err)
+			s.render(w, r, webError, http.StatusInternalServerError, webView{Title: "暫時無法讀取", Message: "無法讀取貼文，請稍後再試。"})
+			return
+		}
+		empty := "這個社群還沒有貼文"
+		if sortBy != "latest" && win != "all" {
+			empty = "這個區間還沒有貼文"
+		}
+		s.render(w, r, webList, http.StatusOK, webView{
+			Title:       name,
+			Description: desc,
+			OGTitle:     name + "｜台社",
+			MetaDesc:    cmp.Or(desc, "台社「"+name+"」主題空間公開討論。"),
+			BoardSlug:   slug,
+			Here:        id,
+			Sort:        sortBy,
+			Window:      win,
+			BasePath:    "/b/" + slug,
+			Posts:       posts,
+			Next:        next,
+			FirstPage:   r.URL.Query().Get("after") == "",
+			Empty:       empty,
+		})
 	})
 }
 
 func (s *server) webPost(w http.ResponseWriter, r *http.Request) {
-	if !s.guestReads.allow("ip:"+clientIP(r), s.caps.guestReadsPerMin, time.Minute) {
+	if !s.guestReads.allow(throttleIP(r), s.caps.guestReadsPerMin, time.Minute) {
 		s.render(w, r, webError, http.StatusTooManyRequests, webView{Title: "讀取太頻繁", Message: "請稍等一會兒再重新整理。"})
 		return
 	}
@@ -7360,6 +7533,20 @@ func (s *server) webPost(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, webError, http.StatusNotFound, webView{Title: "找不到這篇貼文", Message: "這篇貼文不存在，或已經刪除。"})
 		return
 	}
+	reqSort := r.URL.Query().Get("sort")
+	if reqSort != "likes" && reqSort != "oldest" && reqSort != "newest" {
+		reqSort = ""
+	}
+	key := ""
+	if after := strings.TrimSpace(r.URL.Query().Get("after")); len(after) <= 40 {
+		key = "web:post:" + code + ":" + reqSort + ":" + after
+	}
+	s.publicCache.serve(w, r, key, func(w http.ResponseWriter) {
+		s.renderWebPost(w, r, code, reqSort)
+	})
+}
+
+func (s *server) renderWebPost(w http.ResponseWriter, r *http.Request, code, reqSort string) {
 	p, err := scanForum(s.db.QueryRow(forumColumns+forumFrom+` WHERE p.code = ?2`, 0, code))
 	if err != nil {
 		s.render(w, r, webError, http.StatusNotFound, webView{Title: "找不到這篇貼文", Message: "這篇貼文不存在，或已經刪除。"})
@@ -7464,8 +7651,8 @@ func (s *server) webPost(w http.ResponseWriter, r *http.Request) {
 		v.MetaDesc = "原發文者已刪除這則內容。"
 	}
 
-	sortBy := r.URL.Query().Get("sort")
-	if sortBy != "likes" && sortBy != "oldest" && sortBy != "newest" {
+	sortBy := reqSort
+	if sortBy == "" {
 		if p.ParentID == 0 {
 			sortBy = "likes"
 		} else {
@@ -7483,53 +7670,60 @@ func (s *server) webPost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) webCases(w http.ResponseWriter, r *http.Request) {
-	if !s.guestReads.allow("ip:"+clientIP(r), s.caps.guestReadsPerMin, time.Minute) {
+	if !s.guestReads.allow(throttleIP(r), s.caps.guestReadsPerMin, time.Minute) {
 		s.renderSite(w, r, webSiteError, http.StatusTooManyRequests, webView{Title: "讀取太頻繁", Message: "讀取太頻繁，請稍後再試。", BasePath: "/cases"})
 		return
 	}
 	const pageSize = 100
 	caseCode := strings.TrimSpace(r.URL.Query().Get("case"))
-	v := webView{
-		Title:      "違規處置紀錄",
-		OGTitle:    "違規處置紀錄｜台社",
-		MetaDesc:   "公開處置紀錄是為了約束台社的執法權力、建立可預測的判例，而非公開羞辱個人。全站所有處置與申訴撤銷一律去識別化公開。",
-		BasePath:   "/cases",
-		CaseFilter: caseCode,
+	afterStr := strings.TrimSpace(r.URL.Query().Get("after"))
+	key := ""
+	if len(caseCode) <= 20 && len(afterStr) <= 20 {
+		key = "web:cases:" + strings.ToUpper(caseCode) + ":" + afterStr
 	}
-	_ = s.db.QueryRow(`SELECT count(*), count(CASE WHEN appeal_status IN ('overturned', 'revoked') THEN 1 END) FROM moderation_logs WHERE action NOT IN ('wrong_board', 'remove_notice', 'reset_handle')`).Scan(&v.LogTotal, &v.LogOverturn)
-	var rows *sql.Rows
-	var err error
-	if caseCode != "" {
-		rows, err = s.db.Query(`SELECT id, case_code, created_at, board_name, target_kind, rule, action, basis, summary, appeal_status, resolution FROM moderation_logs WHERE UPPER(case_code) = UPPER(?)`, caseCode)
-	} else {
-		after := int64(math.MaxInt64)
-		if afterStr := r.URL.Query().Get("after"); afterStr != "" {
-			if n, perr := strconv.ParseInt(afterStr, 10, 64); perr == nil && n > 0 {
-				after = n
+	s.publicCache.serve(w, r, key, func(w http.ResponseWriter) {
+		v := webView{
+			Title:      "違規處置紀錄",
+			OGTitle:    "違規處置紀錄｜台社",
+			MetaDesc:   "公開處置紀錄是為了約束台社的執法權力、建立可預測的判例，而非公開羞辱個人。全站所有處置與申訴撤銷一律去識別化公開。",
+			BasePath:   "/cases",
+			CaseFilter: caseCode,
+		}
+		_ = s.db.QueryRow(`SELECT count(*), count(CASE WHEN appeal_status IN ('overturned', 'revoked') THEN 1 END) FROM moderation_logs WHERE action NOT IN ('wrong_board', 'remove_notice', 'reset_handle')`).Scan(&v.LogTotal, &v.LogOverturn)
+		var rows *sql.Rows
+		var err error
+		if caseCode != "" {
+			rows, err = s.db.Query(`SELECT id, case_code, created_at, board_name, target_kind, rule, action, basis, summary, appeal_status, resolution FROM moderation_logs WHERE UPPER(case_code) = UPPER(?)`, caseCode)
+		} else {
+			after := int64(math.MaxInt64)
+			if afterStr != "" {
+				if n, perr := strconv.ParseInt(afterStr, 10, 64); perr == nil && n > 0 {
+					after = n
+				}
+			}
+			rows, err = s.db.Query(`SELECT id, case_code, created_at, board_name, target_kind, rule, action, basis, summary, appeal_status, resolution FROM moderation_logs WHERE id < ? ORDER BY id DESC LIMIT ?`, after, pageSize+1)
+		}
+		if err != nil {
+			log.Printf("web cases: %v", err)
+			s.renderSite(w, r, webSiteError, http.StatusInternalServerError, webView{Title: "暫時無法讀取", Message: "無法讀取處置紀錄，請稍後再試。", BasePath: "/cases"})
+			return
+		}
+		defer rows.Close()
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			var e webLogEntry
+			if rows.Scan(&id, &e.CaseCode, &e.Date, &e.Board, &e.TargetKind, &e.Rule, &e.Action, &e.Basis, &e.Summary, &e.AppealStatus, &e.Resolution) == nil {
+				ids = append(ids, id)
+				v.Logs = append(v.Logs, e)
 			}
 		}
-		rows, err = s.db.Query(`SELECT id, case_code, created_at, board_name, target_kind, rule, action, basis, summary, appeal_status, resolution FROM moderation_logs WHERE id < ? ORDER BY id DESC LIMIT ?`, after, pageSize+1)
-	}
-	if err != nil {
-		log.Printf("web cases: %v", err)
-		s.renderSite(w, r, webSiteError, http.StatusInternalServerError, webView{Title: "暫時無法讀取", Message: "無法讀取處置紀錄，請稍後再試。", BasePath: "/cases"})
-		return
-	}
-	defer rows.Close()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		var e webLogEntry
-		if rows.Scan(&id, &e.CaseCode, &e.Date, &e.Board, &e.TargetKind, &e.Rule, &e.Action, &e.Basis, &e.Summary, &e.AppealStatus, &e.Resolution) == nil {
-			ids = append(ids, id)
-			v.Logs = append(v.Logs, e)
+		if caseCode == "" && len(v.Logs) > pageSize {
+			v.Next = strconv.FormatInt(ids[pageSize-1], 10)
+			v.Logs = v.Logs[:pageSize]
 		}
-	}
-	if caseCode == "" && len(v.Logs) > pageSize {
-		v.Next = strconv.FormatInt(ids[pageSize-1], 10)
-		v.Logs = v.Logs[:pageSize]
-	}
-	s.renderSite(w, r, webCases, http.StatusOK, v)
+		s.renderSite(w, r, webCases, http.StatusOK, v)
+	})
 }
 
 type webOpenPoint struct {
@@ -7787,22 +7981,24 @@ func (s *server) loadOpenStats() (webOpenStats, error) {
 }
 
 func (s *server) webOpen(w http.ResponseWriter, r *http.Request) {
-	if !s.guestReads.allow("ip:"+clientIP(r), s.caps.guestReadsPerMin, time.Minute) {
+	if !s.guestReads.allow(throttleIP(r), s.caps.guestReadsPerMin, time.Minute) {
 		s.renderSite(w, r, webSiteError, http.StatusTooManyRequests, webView{Title: "讀取太頻繁", Message: "讀取太頻繁，請稍後再試。", BasePath: "/open"})
 		return
 	}
-	stats, err := s.loadOpenStats()
-	if err != nil {
-		log.Printf("web open: %v", err)
-		s.renderSite(w, r, webSiteError, http.StatusInternalServerError, webView{Title: "暫時無法讀取", Message: "無法讀取公開數據，請稍後再試。", BasePath: "/open"})
-		return
-	}
-	s.renderSite(w, r, webOpen, http.StatusOK, webView{
-		Title:    "公開數據",
-		OGTitle:  "公開數據｜台社",
-		MetaDesc: "公開台社有效已驗證帳號數、每日貼文與留言趨勢、政府與司法機關依法調取統計、財務收支與開源程式碼。",
-		BasePath: "/open",
-		Open:     &stats,
+	s.publicCache.serve(w, r, "web:open", func(w http.ResponseWriter) {
+		stats, err := s.loadOpenStats()
+		if err != nil {
+			log.Printf("web open: %v", err)
+			s.renderSite(w, r, webSiteError, http.StatusInternalServerError, webView{Title: "暫時無法讀取", Message: "無法讀取公開數據，請稍後再試。", BasePath: "/open"})
+			return
+		}
+		s.renderSite(w, r, webOpen, http.StatusOK, webView{
+			Title:    "公開數據",
+			OGTitle:  "公開數據｜台社",
+			MetaDesc: "公開台社有效已驗證帳號數、每日貼文與留言趨勢、政府與司法機關依法調取統計、財務收支與開源程式碼。",
+			BasePath: "/open",
+			Open:     &stats,
+		})
 	})
 }
 
@@ -7820,7 +8016,7 @@ func (s *server) webUser(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, webError, http.StatusNotFound, webView{Title: "找不到這個頁面", Message: "這個網址不存在，或已經搬移。"})
 		return
 	}
-	if !s.guestReads.allow("ip:"+clientIP(r), s.caps.guestReadsPerMin, time.Minute) || !s.guestLookups.allow("ip:"+clientIP(r), s.caps.guestLookupsPerHr, time.Hour) {
+	if !s.guestReads.allow(throttleIP(r), s.caps.guestReadsPerMin, time.Minute) || !s.guestLookups.allow(throttleIP(r), s.caps.guestLookupsPerHr, time.Hour) {
 		s.render(w, r, webError, http.StatusTooManyRequests, webView{Title: "讀取太頻繁", Message: "請稍等一會兒再重新整理。"})
 		return
 	}
@@ -7838,6 +8034,20 @@ func (s *server) webUser(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, target, http.StatusMovedPermanently)
 		return
 	}
+	tab := r.URL.Query().Get("tab")
+	if tab != "replies" {
+		tab = "posts"
+	}
+	key := ""
+	if after := strings.TrimSpace(r.URL.Query().Get("after")); len(after) <= 40 {
+		key = "web:user:" + handle + ":" + tab + ":" + after
+	}
+	s.publicCache.serve(w, r, key, func(w http.ResponseWriter) {
+		s.renderWebUser(w, r, handle, tab)
+	})
+}
+
+func (s *server) renderWebUser(w http.ResponseWriter, r *http.Request, handle, tab string) {
 	var uid int64
 	var displayName, bio, avatar, createdAt string
 	err := s.db.QueryRow(`SELECT id, display_name, bio, avatar, created_at FROM users WHERE handle = ? AND suspended_at IS NULL`, handle).
@@ -7845,10 +8055,6 @@ func (s *server) webUser(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.render(w, r, webError, http.StatusNotFound, webView{Title: "找不到這個帳號", Message: "這個帳號不存在，或已經更名、刪除。"})
 		return
-	}
-	tab := r.URL.Query().Get("tab")
-	if tab != "replies" {
-		tab = "posts"
 	}
 	var posts []forumPost
 	var next string
@@ -7918,8 +8124,7 @@ func (s *server) webUser(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// 上架後填入正式 App Store 或 TestFlight 網址，留空時連回官網下載區塊
-const appStoreURL = ""
+const appStoreURL = "https://apps.apple.com/tw/app/id6817022374"
 
 func (s *server) renderSite(w http.ResponseWriter, r *http.Request, page *template.Template, code int, v webView) {
 	if v.OGTitle == "" {
@@ -8190,10 +8395,11 @@ func (s *server) sweepOnce() {
 	s.tickets.prune()
 	s.challenges.prune()
 	s.appealTokens.prune()
+	s.publicCache.prune()
 	for _, th := range []*throttle{
-		s.logins, s.confirms, s.passports, s.lookups,
+		s.logins, s.passkeyLogins, s.confirms, s.passports, s.lookups,
 		s.guestLookups, s.guestReads, s.guestMedia, s.postDaily,
-		s.postBoardHr, s.replyDaily, s.replyBurst, s.edits, s.likeBurst, s.uploadAttempts,
+		s.postBoardHr, s.replyDaily, s.replyBurst, s.edits, s.likeBurst, s.uploadBurst, s.uploadAttempts,
 	} {
 		th.prune()
 	}
@@ -8244,11 +8450,213 @@ func recoveryHash(code string) string {
 	return hashHex(b.String())
 }
 
+const (
+	maxPublicCacheEntries = 2048
+	maxPublicCacheBody    = 512 << 10
+	maxPublicCacheBytes   = 32 << 20
+)
+
+type cachedResponse struct {
+	header  http.Header
+	body    []byte
+	expires time.Time
+}
+
+type cacheFlight struct {
+	done chan struct{}
+	res  *cachedResponse
+}
+
+// 僅供未登入公開頁與公開 API 短暫快取（含同網址請求合併防驚群），已登入請求絕不經過此快取
+type publicCache struct {
+	mu           sync.Mutex
+	ttl          time.Duration
+	cacheControl string
+	entries      map[string]*cachedResponse
+	flights      map[string]*cacheFlight
+	bytes        int
+	gen          uint64
+}
+
+func newPublicCache(ttl time.Duration) *publicCache {
+	if ttl <= 0 {
+		return nil
+	}
+	sec := max(int(ttl/time.Second), 1)
+	return &publicCache{
+		ttl:          ttl,
+		cacheControl: fmt.Sprintf("public, max-age=%d", sec),
+		entries:      map[string]*cachedResponse{},
+		flights:      map[string]*cacheFlight{},
+	}
+}
+
+func (c *publicCache) serve(w http.ResponseWriter, r *http.Request, key string, render func(http.ResponseWriter)) {
+	if c == nil || key == "" {
+		render(w)
+		return
+	}
+	writeCached := func(res *cachedResponse) {
+		dst := w.Header()
+		for k, vs := range res.header {
+			dst[k] = slices.Clone(vs)
+		}
+		dst.Set("Cache-Control", c.cacheControl)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(res.body)
+	}
+
+	c.mu.Lock()
+	at := time.Now()
+	if e := c.entries[key]; e != nil {
+		if e.expires.After(at) {
+			c.mu.Unlock()
+			writeCached(e)
+			return
+		}
+		delete(c.entries, key)
+		c.bytes -= len(e.body)
+	}
+	if fl := c.flights[key]; fl != nil {
+		c.mu.Unlock()
+		select {
+		case <-fl.done:
+			if fl.res != nil {
+				writeCached(fl.res)
+				return
+			}
+			render(w)
+		case <-r.Context().Done():
+		}
+		return
+	}
+	fl := &cacheFlight{done: make(chan struct{})}
+	c.flights[key] = fl
+	gen := c.gen
+	c.mu.Unlock()
+
+	bw := &bufferWriter{header: http.Header{}}
+	defer func() {
+		c.mu.Lock()
+		if c.flights[key] == fl {
+			delete(c.flights, key)
+		}
+		c.mu.Unlock()
+		close(fl.done)
+	}()
+	render(bw)
+	code := bw.code
+	if code == 0 {
+		code = http.StatusOK
+	}
+	if code == http.StatusOK && bw.body.Len() <= maxPublicCacheBody {
+		res := &cachedResponse{
+			header:  bw.header.Clone(),
+			body:    bytes.Clone(bw.body.Bytes()),
+			expires: time.Now().Add(c.ttl),
+		}
+		c.mu.Lock()
+		if c.gen == gen {
+			c.storeLocked(key, res, time.Now())
+			fl.res = res
+		}
+		c.mu.Unlock()
+		writeCached(res)
+	} else {
+		dst := w.Header()
+		for k, vs := range bw.header {
+			dst[k] = slices.Clone(vs)
+		}
+		w.WriteHeader(code)
+		_, _ = w.Write(bw.body.Bytes())
+	}
+}
+
+func (c *publicCache) storeLocked(key string, res *cachedResponse, at time.Time) {
+	if old := c.entries[key]; old != nil {
+		c.bytes -= len(old.body)
+		delete(c.entries, key)
+	}
+	if len(c.entries) >= maxPublicCacheEntries || c.bytes+len(res.body) > maxPublicCacheBytes {
+		for k, e := range c.entries {
+			if !e.expires.After(at) {
+				c.bytes -= len(e.body)
+				delete(c.entries, k)
+			}
+		}
+		for len(c.entries) >= maxPublicCacheEntries || (len(c.entries) > 0 && c.bytes+len(res.body) > maxPublicCacheBytes) {
+			var oldest string
+			var oldestExp time.Time
+			for k, e := range c.entries {
+				if oldest == "" || e.expires.Before(oldestExp) {
+					oldest, oldestExp = k, e.expires
+				}
+			}
+			c.bytes -= len(c.entries[oldest].body)
+			delete(c.entries, oldest)
+		}
+	}
+	c.entries[key] = res
+	c.bytes += len(res.body)
+}
+
+func (c *publicCache) clear() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.gen++
+	c.entries = map[string]*cachedResponse{}
+	c.bytes = 0
+	c.mu.Unlock()
+}
+
+func (c *publicCache) prune() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	at := time.Now()
+	for k, e := range c.entries {
+		if !e.expires.After(at) {
+			c.bytes -= len(e.body)
+			delete(c.entries, k)
+		}
+	}
+	if len(c.entries) == 0 {
+		c.entries = map[string]*cachedResponse{}
+		c.bytes = 0
+	}
+}
+
+type bufferWriter struct {
+	header http.Header
+	code   int
+	body   bytes.Buffer
+}
+
+func (b *bufferWriter) Header() http.Header { return b.header }
+
+func (b *bufferWriter) WriteHeader(code int) {
+	if b.code == 0 {
+		b.code = code
+	}
+}
+
+func (b *bufferWriter) Write(p []byte) (int, error) {
+	if b.code == 0 {
+		b.code = http.StatusOK
+	}
+	return b.body.Write(p)
+}
+
 type throttle struct {
-	mu    sync.Mutex
-	hits  map[string][]time.Time
-	calls int
-	peak  int
+	mu        sync.Mutex
+	hits      map[string][]time.Time
+	calls     int
+	peak      int
+	lastSweep time.Time
 }
 
 func newThrottle() *throttle {
@@ -8266,16 +8674,42 @@ func (t *throttle) allow(key string, limit int, window time.Duration) bool {
 				delete(t.hits, k)
 			}
 		}
+		t.lastSweep = at
 	}
 	existing, exists := t.hits[key]
 	if !exists && len(t.hits) >= maxThrottleKeys {
-		for k, hs := range t.hits {
-			if len(hs) == 0 || !hs[len(hs)-1].After(at) {
-				delete(t.hits, k)
+		if t.lastSweep.IsZero() || at.Sub(t.lastSweep) >= 10*time.Second {
+			for k, hs := range t.hits {
+				if len(hs) == 0 || !hs[len(hs)-1].After(at) {
+					delete(t.hits, k)
+				}
 			}
+			t.lastSweep = at
 		}
 		if len(t.hits) >= maxThrottleKeys {
-			return false
+			// 表滿時隨機抽樣淘汰未觸頂且最早到期的鍵，避免單次掃描鎖死全站同時保住已觸頂封鎖
+			var victim string
+			var victimExp time.Time
+			sampled := 0
+			for k, hs := range t.hits {
+				sampled++
+				if len(hs) == 0 || !hs[len(hs)-1].After(at) {
+					victim = k
+					break
+				}
+				exp := hs[len(hs)-1]
+				if len(hs) < limit && (victim == "" || exp.Before(victimExp)) {
+					victim, victimExp = k, exp
+				}
+				if sampled >= 64 {
+					break
+				}
+			}
+			if victim != "" {
+				delete(t.hits, victim)
+			} else {
+				return false
+			}
 		}
 	}
 	var kept []time.Time
@@ -8347,6 +8781,15 @@ func clientIP(r *http.Request) string {
 		return addr.Unmap().String()
 	}
 	return host
+}
+
+// 限流鍵把 IPv6 歸戶到 /64，防止單一家庭連線用海量位址繞過限速或灌爆節流表；存證用的 write_ips 仍留完整位址
+func throttleIP(r *http.Request) string {
+	raw := clientIP(r)
+	if addr, err := netip.ParseAddr(raw); err == nil && addr.Is6() {
+		return "ip:" + netip.PrefixFrom(addr, 64).Masked().String()
+	}
+	return "ip:" + raw
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -8715,6 +9158,9 @@ UPDATE moderation_logs SET resolution = COALESCE(
 	(SELECT a.decision FROM appeals a WHERE a.log_id = moderation_logs.id AND a.status IN ('overturned', 'upheld') AND a.decision != ''),
 	''
 ) WHERE resolution = '' AND appeal_status IN ('overturned', 'upheld');
+`, `
+CREATE INDEX IF NOT EXISTS forum_posts_author_parent ON forum_posts(author_id, parent_id, id);
+CREATE INDEX IF NOT EXISTS forum_posts_board_created ON forum_posts(board_id, parent_id, created_at);
 `}
 
 func openDB(path string) *sql.DB {
@@ -8723,7 +9169,8 @@ func openDB(path string) *sql.DB {
 	if err != nil {
 		log.Fatalf("open db: %v", err)
 	}
-	db.SetMaxOpenConns(4)
+	db.SetMaxOpenConns(16)
+	db.SetMaxIdleConns(8)
 	var version int
 	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		log.Fatalf("read schema version: %v", err)

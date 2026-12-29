@@ -26,6 +26,7 @@ func TestSiteRoutesAndSecurity(t *testing.T) {
 		{"/", "驗證過的台灣人"},
 		{"/", "違規處置紀錄"},
 		{"/", "App Store 下載"},
+		{"/", `href="https://apps.apple.com/tw/app/id6817022374"`},
 		{"/", `href="/hot"`},
 		{"/about", "關於台社"},
 		{"/about", "打造一個「真實」的網路社群"},
