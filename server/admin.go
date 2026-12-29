@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -95,6 +96,12 @@ func runAdminCLI(args []string) {
 	}
 	if args[0] == "media" {
 		if err := adminMedia(args[1:], os.Stdout); err != nil {
+			fatalAdmin(err.Error())
+		}
+		return
+	}
+	if args[0] == "revoked-passports" && (dbPath != "" || strings.TrimSpace(os.Getenv("TAISHE_REVOKED_CACHE")) != "") {
+		if err := adminRevokedPassports(dbPath, args[1:], os.Stdout); err != nil {
 			fatalAdmin(err.Error())
 		}
 		return
@@ -314,6 +321,8 @@ func printAdminUsage(w io.Writer) {
       輸出單則檢舉審核脈絡 JSON（含標的現況、作者累犯與 auto 預覽、檢舉人紀錄與附圖清單）
   inspect-appeal ID
       輸出單筆申訴審核脈絡 JSON（含原處置快照、作者紀錄與附圖清單）
+  inspect-case CODE_OR_ID
+      輸出單筆公開案件的完整內部脈絡 JSON（含對象帳號、標的、存證快照與申訴詳情）
   inspect-user HANDLE
       輸出單一帳號詳情與歷史處置 JSON
   media NAME [--bucket BUCKET] [--dir DIR]
@@ -325,14 +334,14 @@ func printAdminUsage(w io.Writer) {
   dismiss ID
       標記檢舉未違規、解除該筆檢舉建立的存證凍結，並單向通知檢舉人
   wrong-board REPORT_ID
-      發錯主題版：移除主貼文、不記違規點數，記錄於 /log 並通知作者與所有檢舉人
+      發錯主題版：移除主貼文、不記違規點數，記錄於 /cases 並通知作者與所有檢舉人
   action HANDLE RULE LEVEL SUMMARY [--post ID] [--report ID] [--reset-profile] [--reset-handle]
       執行違規處置：LEVEL 為 auto / warn / mute_1d / mute_7d / mute_30d / mute_90d / mute_180d / suspend / remove_post / remove_notice / reset_profile / reset_handle
       （auto 依條款起點與近 12 個月累計推算：規則 1–3 警告起跳、規則 4–9 禁言 30 天起跳、規則 10–15 永久停權）
   ban-deleted HOLD_ID RULE SUMMARY
-      針對處置前自行刪帳的重大違規者，依存證副本中的加密代碼永久禁止再註冊並公開於 /log
-  revoke LOG_ID REASON
-      不待使用者申訴，由管理者直接撤銷一筆處置、還原內容與權限、更新 /log 並通知當事人
+      針對處置前自行刪帳的重大違規者，依存證副本中的加密代碼永久禁止再註冊並公開於 /cases
+  revoke LOG_ID REASON [--public PUBLIC_NOTE]
+      不待使用者申訴，由管理者直接撤銷一筆處置、還原內容與權限、更新 /cases 並通知當事人
   notify HANDLE TITLE BODY [--pinned]
       對單一帳號發送站內通知與推播（禁言中亦適用，供個資核對驗證碼與個人通知使用）
   broadcast TITLE BODY [--pinned]
@@ -361,17 +370,81 @@ func printAdminUsage(w io.Writer) {
       列出待複核申訴
   appeal ID
       查看單筆申訴詳情
-  overturn APPEAL_ID DECISION
-      申訴成立：撤銷處置、還原內容與檔案、更新 /log 並通知當事人
-  uphold APPEAL_ID DECISION
-      申訴駁回：維持原處置、更新 /log 並通知當事人
+  overturn APPEAL_ID DECISION [--public PUBLIC_NOTE]
+      申訴成立：撤銷處置、還原內容與檔案、更新 /cases（含公開覆核理由）並通知當事人
+  uphold APPEAL_ID DECISION [--public PUBLIC_NOTE]
+      申訴駁回：維持原處置、更新 /cases（含公開覆核理由）並通知當事人
   check-legacy
       不跑遷移檢查資料庫是否仍為舊測試版（含 circles 表），供部署腳本使用
   backup DST
       不跑遷移以內建 SQLite 3.53 透過 VACUUM INTO 建立一致快照，供部署腳本使用
   keycheck print | db | verify | init [--force]
       輸出目前金鑰的公開校驗指紋、唯讀查詢資料庫校驗值、驗證吻合，或執行一次性初始化
+  revoked-passports status | sync | check PASSNO
+      查看領事事務局已註銷護照離線快取狀態、立即同步更新，或查詢單一護照號碼是否已註銷
 `)
+}
+
+func adminRevokedPassports(dbPath string, args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("用法：revoked-passports status | sync | check PASSNO")
+	}
+	cachePath := revokedCachePath(dbPath)
+	store := newRevokedStore(cachePath)
+	switch args[0] {
+	case "status":
+		if len(args) != 1 {
+			return errors.New("用法：revoked-passports status")
+		}
+		if err := store.load(); err != nil {
+			return fmt.Errorf("讀取已註銷護照快取失敗（%s）：%w", cachePath, err)
+		}
+		snap := store.snapshot()
+		info, err := os.Stat(cachePath)
+		if err != nil {
+			return err
+		}
+		age := revokedDateAgeDays(time.Now(), snap.updateDate)
+		fmt.Fprintf(out, "路徑：%s\n資料日期：%s（距今 %d 天）\n同步時間：%s\n筆數：%d\n檔案大小：%d bytes\n",
+			cachePath, snap.updateDate, age, taipeiDateTime(snap.fetchedAt.Format(time.RFC3339)), len(snap.entries), info.Size())
+		return nil
+	case "sync":
+		// 只更新磁碟快取；線上 taishe-api 若需立即生效須重啟以載入記憶體
+		if len(args) != 1 {
+			return errors.New("用法：revoked-passports sync")
+		}
+		if err := store.load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(out, "提醒：舊快取無法讀取，將重新建立（%v）\n", err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		snap, err := store.sync(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "已同步已註銷護照名單：%d 筆（資料日期 %s）→ %s\n", len(snap.entries), snap.updateDate, cachePath)
+		return nil
+	case "check":
+		if len(args) != 2 {
+			return errors.New("用法：revoked-passports check PASSNO")
+		}
+		doc := strings.ToUpper(strings.TrimSpace(args[1]))
+		if !docRe.MatchString(doc) {
+			return fmt.Errorf("護照號碼格式不對：%q", args[1])
+		}
+		if err := store.load(); err != nil {
+			return fmt.Errorf("讀取已註銷護照快取失敗（%s）：%w", cachePath, err)
+		}
+		snap := store.snapshot()
+		if snap.has(doc) {
+			fmt.Fprintf(out, "%s：已註銷（資料日期 %s）\n", doc, snap.updateDate)
+		} else {
+			fmt.Fprintf(out, "%s：未在註銷名單中（資料日期 %s）\n", doc, snap.updateDate)
+		}
+		return nil
+	default:
+		return fmt.Errorf("未知的 revoked-passports 子命令：%s（支援 status | sync | check）", args[0])
+	}
 }
 
 func forwardAdminSSH(args []string) error {
@@ -409,6 +482,11 @@ func runAdminDB(db *sql.DB, args []string, out io.Writer) error {
 			return err
 		}
 		return adminInspectAppeal(db, id, out)
+	case "inspect-case":
+		if len(rest) != 1 {
+			return errors.New("用法：inspect-case CODE_OR_ID")
+		}
+		return adminInspectCase(db, rest[0], out)
 	case "inspect-user":
 		if len(rest) != 1 {
 			return errors.New("用法：inspect-user HANDLE")
@@ -656,14 +734,14 @@ func adminWrongBoard(db *sql.DB, rid int64, out io.Writer) error {
 	defer tx.Rollback()
 	var kind, boardName string
 	var targetID int64
-	var authorID, parentID sql.NullInt64
-	var removedAt sql.NullString
-	err = tx.QueryRow(`SELECT r.kind, r.target_id, r.author_id, p.parent_id, p.removed_at, COALESCE(b.name, '')
+	var authorID, parentID, postExists sql.NullInt64
+	var removedAt, deletedAt sql.NullString
+	err = tx.QueryRow(`SELECT r.kind, r.target_id, r.author_id, p.id, p.parent_id, p.removed_at, p.deleted_at, COALESCE(b.name, '')
 		FROM reports r
 		LEFT JOIN forum_posts p ON p.id = r.target_id
 		LEFT JOIN forum_boards b ON b.id = p.board_id
 		WHERE r.id = ? AND r.resolved_at IS NULL`, rid).
-		Scan(&kind, &targetID, &authorID, &parentID, &removedAt, &boardName)
+		Scan(&kind, &targetID, &authorID, &postExists, &parentID, &removedAt, &deletedAt, &boardName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("沒有這則未處理的檢舉。")
 	}
@@ -672,6 +750,9 @@ func adminWrongBoard(db *sql.DB, rid int64, out io.Writer) error {
 	}
 	if kind != "post" || parentID.Valid {
 		return errors.New("「發錯主題版」只適用於主貼文。")
+	}
+	if !postExists.Valid || deletedAt.Valid {
+		return fmt.Errorf("貼文 #%d 已刪除，無須執行「發錯主題版」移除。", targetID)
 	}
 	if removedAt.Valid {
 		return fmt.Errorf("貼文 #%d 已經移除過。", targetID)
@@ -689,20 +770,23 @@ func adminWrongBoard(db *sql.DB, rid int64, out io.Writer) error {
 	if authorID.Valid {
 		authorArg = authorID.Int64
 	}
-	res, err := tx.Exec(`INSERT INTO moderation_logs (case_code, target_user_id, target_post_id, board_name, rule, action, summary, created_at)
-		VALUES (?, ?, ?, ?, '發錯主題版', 'wrong_board', '貼文主題與該版定位不符，僅移除貼文、不記違規紀錄。', ?)`,
+	res, err := tx.Exec(`INSERT INTO moderation_logs (case_code, target_user_id, target_post_id, board_name, target_kind, rule, action, basis, summary, created_at)
+		VALUES (?, ?, ?, ?, 'post', '發錯主題版', 'wrong_board', '發錯主題版，不計入違規次數', '貼文主題與該版定位不符，僅移除貼文、不記違規紀錄。', ?)`,
 		code, authorArg, targetID, boardName, at)
 	if err != nil {
 		return err
 	}
 	logID, _ := res.LastInsertId()
-	if _, err := tx.Exec(`UPDATE forum_posts SET removed_at = ?, removed_rule = '發錯主題版', removed_log_id = ? WHERE id = ?`, at, logID, targetID); err != nil {
+	if _, err := tx.Exec(`UPDATE forum_posts SET removed_at = ?, removed_rule = '發錯主題版', removed_log_id = ?, hidden_at = NULL WHERE id = ?`, at, logID, targetID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM notifications WHERE kind IN ('reply', 'mention', 'like') AND (source_post_id = ?1 OR post_id = ?1)`, targetID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE reports SET resolved_at = ?, outcome = 'wrong_board' WHERE kind = 'post' AND target_id = ? AND resolved_at IS NULL`, at, targetID); err != nil {
+		return err
+	}
+	if err := stripReportSeriousEvidenceTx(tx, "post", targetID); err != nil {
 		return err
 	}
 	if authorID.Valid && authorID.Int64 > 0 {
@@ -782,7 +866,7 @@ func adminAction(db *sql.DB, args []string, out io.Writer) error {
 
 	nowTime := time.Now().UTC()
 	at := nowTime.Format(time.RFC3339)
-	levelIdx, _, err := recentViolationStateTx(tx, uid, nowTime, 0)
+	levelIdx, prevCount, _, err := recentViolationStateTx(tx, uid, nowTime, 0)
 	if err != nil {
 		return err
 	}
@@ -914,9 +998,18 @@ func adminAction(db *sql.DB, args []string, out io.Writer) error {
 	if postID > 0 {
 		postArg = postID
 	}
-	res, err := tx.Exec(`INSERT INTO moderation_logs (case_code, target_user_id, target_post_id, board_name, rule, action, summary, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		code, uid, postArg, boardName, rule, action, summary, at)
+	logTargetKind := "account"
+	if postID > 0 {
+		logTargetKind = targetKind
+	} else if doResetHandle {
+		logTargetKind = "handle"
+	} else if resetProfile || action == "reset_profile" {
+		logTargetKind = "profile"
+	}
+	basis := moderationBasis(rule, action, prevCount, levelIdx)
+	res, err := tx.Exec(`INSERT INTO moderation_logs (case_code, target_user_id, target_post_id, board_name, target_kind, rule, action, basis, summary, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		code, uid, postArg, boardName, logTargetKind, rule, action, basis, summary, at)
 	if err != nil {
 		return err
 	}
@@ -1013,6 +1106,9 @@ func adminAction(db *sql.DB, args []string, out io.Writer) error {
 			at, rule, summary, logID, nextLevel, at, uid); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`DELETE FROM notifications WHERE kind IN ('reply', 'mention', 'like') AND (source_post_id IN (SELECT id FROM forum_posts WHERE author_id = ?1) OR post_id IN (SELECT id FROM forum_posts WHERE author_id = ?1))`, uid); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ?`, uid); err != nil {
 			return err
 		}
@@ -1101,7 +1197,7 @@ func adminUser(db *sql.DB, rawHandle string, out io.Writer) error {
 
 	tx, err := db.Begin()
 	if err == nil {
-		recentLvl, _, _ := recentViolationStateTx(tx, id, time.Now().UTC(), 0)
+		recentLvl, _, _, _ := recentViolationStateTx(tx, id, time.Now().UTC(), 0)
 		_ = tx.Rollback()
 		fmt.Fprintf(out, "recent_12m_level = %d\n", recentLvl)
 	}
@@ -1301,12 +1397,7 @@ func adminExtendHold(db *sql.DB, args []string, out io.Writer) error {
 	var media []string
 	var snap map[string]any
 	if json.Unmarshal([]byte(snapJSON), &snap) == nil {
-		media = append(media, extractSnapMedia(snap)...)
-		for _, k := range []string{"post", "target", "user"} {
-			if sub, ok := snap[k].(map[string]any); ok {
-				media = append(media, extractSnapMedia(sub)...)
-			}
-		}
+		media = extractSnapMedia(snap)
 	}
 	if _, err := tx.Exec(`UPDATE legal_holds SET expires_at = ? WHERE id = ?`, newExp, holdID); err != nil {
 		return err
@@ -1588,17 +1679,28 @@ func adminAppealDetail(db *sql.DB, id int64, out io.Writer) error {
 }
 
 func adminDecideAppeal(db *sql.DB, args []string, overturn bool, out io.Writer) error {
-	if len(args) != 2 {
-		if overturn {
-			return errors.New("用法：overturn APPEAL_ID DECISION")
-		}
-		return errors.New("用法：uphold APPEAL_ID DECISION")
-	}
-	aid, err := strconv.ParseInt(args[0], 10, 64)
+	pos, vals, _, err := parseFlexArgs(args, map[string]bool{"--public": true}, nil)
 	if err != nil {
-		return fmt.Errorf("APPEAL_ID 必須為整數：%s", args[0])
+		return err
 	}
-	decision := args[1]
+	if len(pos) != 2 {
+		if overturn {
+			return errors.New("用法：overturn APPEAL_ID DECISION [--public PUBLIC_NOTE]")
+		}
+		return errors.New("用法：uphold APPEAL_ID DECISION [--public PUBLIC_NOTE]")
+	}
+	aid, err := strconv.ParseInt(pos[0], 10, 64)
+	if err != nil {
+		return fmt.Errorf("APPEAL_ID 必須為整數：%s", pos[0])
+	}
+	decision := strings.TrimSpace(pos[1])
+	if decision == "" {
+		return errors.New("請輸入複核說明。")
+	}
+	resolution := strings.TrimSpace(vals["--public"])
+	if resolution == "" {
+		resolution = decision
+	}
 
 	tx, err := db.Begin()
 	if err != nil {
@@ -1629,7 +1731,7 @@ func adminDecideAppeal(db *sql.DB, args []string, overturn bool, out io.Writer) 
 	if _, err := tx.Exec(`UPDATE appeals SET status = ?, decision = ?, decided_at = ? WHERE id = ?`, status, decision, at, aid); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE moderation_logs SET appeal_status = ? WHERE id = ?`, status, logID); err != nil {
+	if _, err := tx.Exec(`UPDATE moderation_logs SET appeal_status = ?, resolution = ? WHERE id = ?`, status, resolution, logID); err != nil {
 		return err
 	}
 
@@ -1665,18 +1767,33 @@ func adminDecideAppeal(db *sql.DB, args []string, overturn bool, out io.Writer) 
 
 func restoreModerationCaseTx(tx *sql.Tx, logID, userID int64, targetPostID sql.NullInt64, action string, nowTime time.Time) error {
 	if targetPostID.Valid {
-		if _, err := tx.Exec(`UPDATE forum_posts SET removed_at = NULL, removed_rule = '', removed_log_id = NULL, hidden_at = NULL WHERE id = ?`, targetPostID.Int64); err != nil {
+		// 已刪除或超過 180 天已被清除原文的貼文不可還原成空白公開文
+		if _, err := tx.Exec(`UPDATE forum_posts SET removed_at = NULL, removed_rule = '', removed_log_id = NULL, hidden_at = NULL WHERE id = ? AND deleted_at IS NULL AND author_id IS NOT NULL`, targetPostID.Int64); err != nil {
 			return err
 		}
 	}
-	newLvl, newLast, err := recentViolationStateTx(tx, userID, nowTime, logID)
+	newLvl, _, newLast, err := recentViolationStateTx(tx, userID, nowTime, logID)
 	if err != nil {
 		return err
 	}
 	if action == "suspend" {
-		if _, err := tx.Exec(`UPDATE users SET suspended_at = NULL, suspend_rule = '', suspend_reason = '', suspend_log_id = NULL, violation_level = ?, last_violation_at = ? WHERE id = ?`,
-			newLvl, newLast, userID); err != nil {
-			return err
+		var otherID int64
+		var otherRule, otherSummary, otherAt string
+		qerr := tx.QueryRow(`SELECT id, rule, summary, created_at FROM moderation_logs
+			WHERE target_user_id = ? AND id != ? AND action = 'suspend' AND COALESCE(appeal_status, '') NOT IN ('overturned', 'revoked')
+			ORDER BY id DESC LIMIT 1`, userID, logID).Scan(&otherID, &otherRule, &otherSummary, &otherAt)
+		if qerr == nil {
+			if _, err := tx.Exec(`UPDATE users SET suspended_at = ?, suspend_rule = ?, suspend_reason = ?, suspend_log_id = ?, violation_level = ?, last_violation_at = ? WHERE id = ?`,
+				otherAt, otherRule, otherSummary, otherID, newLvl, newLast, userID); err != nil {
+				return err
+			}
+		} else if errors.Is(qerr, sql.ErrNoRows) {
+			if _, err := tx.Exec(`UPDATE users SET suspended_at = NULL, suspend_rule = '', suspend_reason = '', suspend_log_id = NULL, violation_level = ?, last_violation_at = ? WHERE id = ?`,
+				newLvl, newLast, userID); err != nil {
+				return err
+			}
+		} else {
+			return qerr
 		}
 	} else if strings.HasPrefix(action, "mute_") {
 		restMute, err := remainingMuteUntilTx(tx, userID, nowTime, logID)
@@ -1711,6 +1828,13 @@ func restoreModerationCaseTx(tx *sql.Tx, logID, userID int64, targetPostID sql.N
 			}
 			handleReset, _ := snap["handle_reset"].(bool)
 			if oldH, _ := snap["old_handle"].(string); (action == "reset_handle" || handleReset) && oldH != "" {
+				var curHandle string
+				_ = tx.QueryRow(`SELECT handle FROM users WHERE id = ?`, userID).Scan(&curHandle)
+				if curHandle != "" && curHandle != oldH && !strings.HasPrefix(curHandle, "r_") {
+					if _, err := tx.Exec(`INSERT OR IGNORE INTO tombstones (handle) VALUES (?)`, curHandle); err != nil {
+						return err
+					}
+				}
 				if _, err := tx.Exec(`DELETE FROM tombstones WHERE handle = ?`, oldH); err != nil {
 					return err
 				}
@@ -1724,16 +1848,24 @@ func restoreModerationCaseTx(tx *sql.Tx, logID, userID int64, targetPostID sql.N
 }
 
 func adminRevoke(db *sql.DB, args []string, out io.Writer) error {
-	if len(args) != 2 {
-		return errors.New("用法：revoke LOG_ID REASON")
-	}
-	logID, err := strconv.ParseInt(args[0], 10, 64)
+	pos, vals, _, err := parseFlexArgs(args, map[string]bool{"--public": true}, nil)
 	if err != nil {
-		return fmt.Errorf("LOG_ID 必須為整數：%s", args[0])
+		return err
 	}
-	reason := strings.TrimSpace(args[1])
+	if len(pos) != 2 {
+		return errors.New("用法：revoke LOG_ID REASON [--public PUBLIC_NOTE]")
+	}
+	logID, err := strconv.ParseInt(pos[0], 10, 64)
+	if err != nil {
+		return fmt.Errorf("LOG_ID 必須為整數：%s", pos[0])
+	}
+	reason := strings.TrimSpace(pos[1])
 	if reason == "" {
 		return errors.New("請輸入撤銷理由。")
+	}
+	resolution := strings.TrimSpace(vals["--public"])
+	if resolution == "" {
+		resolution = reason
 	}
 
 	tx, err := db.Begin()
@@ -1752,16 +1884,22 @@ func adminRevoke(db *sql.DB, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if appealStatus == "overturned" {
+	if appealStatus == "overturned" || appealStatus == "revoked" {
 		return fmt.Errorf("案件 %s 已撤銷過。", caseCode)
 	}
 
 	nowTime := time.Now().UTC()
 	at := nowTime.Format(time.RFC3339)
-	if _, err := tx.Exec(`UPDATE moderation_logs SET appeal_status = 'overturned' WHERE id = ?`, logID); err != nil {
+	res, err := tx.Exec(`UPDATE appeals SET status = 'overturned', decision = ?, decided_at = ? WHERE log_id = ? AND status = 'pending'`, reason, at, logID)
+	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE appeals SET status = 'overturned', decision = ?, decided_at = ? WHERE log_id = ? AND status = 'pending'`, reason, at, logID); err != nil {
+	closedAppeal, _ := res.RowsAffected()
+	nextStatus := "revoked"
+	if closedAppeal > 0 {
+		nextStatus = "overturned"
+	}
+	if _, err := tx.Exec(`UPDATE moderation_logs SET appeal_status = ?, resolution = ? WHERE id = ?`, nextStatus, resolution, logID); err != nil {
 		return err
 	}
 	if action == "suspend_deleted" {
@@ -2007,34 +2145,36 @@ func ladderDays(code string) int {
 
 func nextCaseCodeTx(tx *sql.Tx, nowTime time.Time) (string, error) {
 	year := nowTime.Add(8 * time.Hour).Year()
-	prefix := fmt.Sprintf("TS-%d-%%", year)
+	prefix := fmt.Sprintf("%d-%%", year)
 	var maxN int
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(CAST(substr(case_code, 9) AS INTEGER)), 0) FROM moderation_logs WHERE case_code LIKE ?`, prefix).Scan(&maxN); err != nil {
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(CAST(substr(case_code, 6) AS INTEGER)), 0) FROM moderation_logs WHERE case_code LIKE ?`, prefix).Scan(&maxN); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("TS-%d-%04d", year, maxN+1), nil
+	return fmt.Sprintf("%d-%04d", year, maxN+1), nil
 }
 
-func recentViolationStateTx(tx *sql.Tx, uid int64, nowTime time.Time, excludeLogID int64) (int, sql.NullString, error) {
+func recentViolationStateTx(tx *sql.Tx, uid int64, nowTime time.Time, excludeLogID int64) (int, int, sql.NullString, error) {
 	cutoff := nowTime.Add(-365 * 24 * time.Hour).Format(time.RFC3339)
 	rows, err := tx.Query(`SELECT action, created_at FROM moderation_logs
 		WHERE target_user_id = ?
 		  AND id != ?
 		  AND created_at >= ?
 		  AND action NOT IN ('wrong_board', 'remove_notice', 'reset_handle')
-		  AND COALESCE(appeal_status, '') != 'overturned'
+		  AND COALESCE(appeal_status, '') NOT IN ('overturned', 'revoked')
 		ORDER BY id`, uid, excludeLogID, cutoff)
 	if err != nil {
-		return 0, sql.NullString{}, err
+		return 0, 0, sql.NullString{}, err
 	}
 	defer rows.Close()
 	level := 0
+	count := 0
 	var lastAt sql.NullString
 	for rows.Next() {
 		var act, created string
 		if err := rows.Scan(&act, &created); err != nil {
-			return 0, sql.NullString{}, err
+			return 0, 0, sql.NullString{}, err
 		}
+		count++
 		if pos, ok := ladderIndex(act); ok {
 			level = min(len(violationLadder), max(level+1, pos+1))
 		} else {
@@ -2042,7 +2182,59 @@ func recentViolationStateTx(tx *sql.Tx, uid int64, nowTime time.Time, excludeLog
 		}
 		lastAt = sql.NullString{String: created, Valid: true}
 	}
-	return level, lastAt, nil
+	return level, count, lastAt, nil
+}
+
+func moderationBasis(rule, action string, prevCount, levelIdx int) string {
+	switch action {
+	case "wrong_board":
+		return "發錯主題版，不計入違規次數"
+	case "remove_notice":
+		return "無惡意疏忽，不計入違規次數"
+	case "reset_handle":
+		return "收回重設帳號名稱，不計入違規次數"
+	case "suspend_deleted":
+		return "重大違規審核期間刪帳，依規定追認永久停權"
+	}
+	ruleNum := 0
+	if m := ruleNumPattern.FindStringSubmatch(rule); m != nil {
+		ruleNum, _ = strconv.Atoi(m[1])
+	}
+	if action == "suspend" {
+		if ruleNum >= 10 && ruleNum <= 15 {
+			return "條款所定初犯永久停權"
+		}
+		return "依規範例外直接永久停權"
+	}
+	pos, ok := ladderIndex(action)
+	if !ok {
+		return ""
+	}
+	n := prevCount + 1
+	step := pos + 1
+	if ruleNum >= 1 && ruleNum <= 9 {
+		minIdx := 0
+		if ruleNum >= 4 {
+			minIdx = 3
+		}
+		autoIdx := min(max(levelIdx, minIdx), len(violationLadder)-1)
+		if pos == autoIdx {
+			if prevCount == 0 {
+				return fmt.Sprintf("初犯，依條款起點（第 %d 階）", step)
+			}
+			if minIdx > levelIdx {
+				return fmt.Sprintf("近 12 個月第 %d 次有效違規，依條款起點跳至第 %d 階", n, step)
+			}
+			if levelIdx >= len(violationLadder)-1 {
+				return fmt.Sprintf("近 12 個月第 %d 次有效違規，達第 6 階上限", n)
+			}
+			return fmt.Sprintf("近 12 個月第 %d 次有效違規，依累計階梯進至第 %d 階", n, step)
+		}
+	}
+	if prevCount == 0 {
+		return fmt.Sprintf("初犯，人工依情節裁定（第 %d 階）", step)
+	}
+	return fmt.Sprintf("近 12 個月第 %d 次有效違規，人工依情節裁定（第 %d 階）", n, step)
 }
 
 func remainingMuteUntilTx(tx *sql.Tx, uid int64, nowTime time.Time, excludeLogID int64) (sql.NullString, error) {
@@ -2050,7 +2242,7 @@ func remainingMuteUntilTx(tx *sql.Tx, uid int64, nowTime time.Time, excludeLogID
 		WHERE target_user_id = ?
 		  AND id != ?
 		  AND action IN ('mute_1d', 'mute_7d', 'mute_30d', 'mute_90d', 'mute_180d')
-		  AND COALESCE(appeal_status, '') != 'overturned'`, uid, excludeLogID)
+		  AND COALESCE(appeal_status, '') NOT IN ('overturned', 'revoked')`, uid, excludeLogID)
 	if err != nil {
 		return sql.NullString{}, err
 	}
@@ -2295,15 +2487,24 @@ func seriousEvidenceTx(tx *sql.Tx, userID int64, targetKind string, targetID int
 
 func extractSnapMedia(obj map[string]any) []string {
 	var out []string
-	if photos, ok := obj["photos"].([]any); ok {
-		for _, p := range photos {
-			if s, ok := p.(string); ok && s != "" {
-				out = append(out, s)
+	collect := func(m map[string]any) {
+		if photos, ok := m["photos"].([]any); ok {
+			for _, p := range photos {
+				if s, ok := p.(string); ok && s != "" {
+					out = append(out, s)
+				}
 			}
 		}
+		if av, ok := m["avatar"].(string); ok && av != "" {
+			out = append(out, av)
+		}
 	}
-	if av, ok := obj["avatar"].(string); ok && av != "" {
-		out = append(out, av)
+	collect(obj)
+	// moderation／authority／dispute 存證把圖片包在 post、target 或 user 之下，全部一起收集以免誤清存證鎖
+	for _, k := range []string{"post", "target", "user"} {
+		if sub, ok := obj[k].(map[string]any); ok {
+			collect(sub)
+		}
 	}
 	return out
 }
@@ -2433,6 +2634,14 @@ func adminBanDeleted(db *sql.DB, args []string, out io.Writer) error {
 	if len(dedupKey) == 0 {
 		return fmt.Errorf("存證 #%d 不含加密代碼，無法執行刪帳後永久停權。", holdID)
 	}
+	var aliveHandle string
+	if tx.QueryRow(`SELECT handle FROM users WHERE dedup_key = ? LIMIT 1`, dedupKey).Scan(&aliveHandle) == nil {
+		return fmt.Errorf("該身分仍有現存帳號 @%s，請改用 action 執行永久停權。", aliveHandle)
+	}
+	var existingCode string
+	if tx.QueryRow(`SELECT case_code FROM banned_identities WHERE dedup_key = ?`, dedupKey).Scan(&existingCode) == nil {
+		return fmt.Errorf("該身分已由案件 %s 永久停權，請勿重複執行。", existingCode)
+	}
 	boardName := "已刪除帳號"
 	if targetKind == "post" || targetKind == "reply" {
 		var bName string
@@ -2446,8 +2655,7 @@ func adminBanDeleted(db *sql.DB, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO banned_identities (dedup_key, case_code, rule, created_at) VALUES (?, ?, ?, ?)
-		ON CONFLICT (dedup_key) DO UPDATE SET case_code = excluded.case_code, rule = excluded.rule, created_at = excluded.created_at`,
+	if _, err := tx.Exec(`INSERT INTO banned_identities (dedup_key, case_code, rule, created_at) VALUES (?, ?, ?, ?)`,
 		dedupKey, code, rule, at); err != nil {
 		return err
 	}
@@ -2455,12 +2663,17 @@ func adminBanDeleted(db *sql.DB, args []string, out io.Writer) error {
 		return err
 	}
 	var postArg any
+	logTargetKind := "account"
 	if targetKind == "post" || targetKind == "reply" {
 		postArg = targetID
+		logTargetKind = targetKind
 	}
-	if _, err := tx.Exec(`INSERT INTO moderation_logs (case_code, target_user_id, target_post_id, board_name, rule, action, summary, created_at)
-		VALUES (?, NULL, ?, ?, ?, 'suspend_deleted', ?, ?)`,
-		code, postArg, boardName, rule, summary, at); err != nil {
+	if _, err := tx.Exec(`INSERT INTO moderation_logs (case_code, target_user_id, target_post_id, board_name, target_kind, rule, action, basis, summary, created_at)
+		VALUES (?, NULL, ?, ?, ?, ?, 'suspend_deleted', '重大違規審核期間刪帳，依規定追認永久停權', ?, ?)`,
+		code, postArg, boardName, logTargetKind, rule, summary, at); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE reports SET resolved_at = ?, outcome = 'suspend_deleted' WHERE kind = ? AND target_id = ? AND resolved_at IS NULL`, at, targetKind, targetID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -2554,10 +2767,14 @@ type adminLogItem struct {
 	Handle       string `json:"handle"`
 	TargetPostID int64  `json:"target_post_id"`
 	BoardName    string `json:"board_name"`
+	TargetKind   string `json:"target_kind"`
 	Rule         string `json:"rule"`
 	Action       string `json:"action"`
+	Basis        string `json:"basis"`
 	Summary      string `json:"summary"`
+	AppealID     int64  `json:"appeal_id"`
 	AppealStatus string `json:"appeal_status"`
+	Resolution   string `json:"resolution"`
 	CreatedAt    string `json:"created_at"`
 }
 
@@ -2635,15 +2852,17 @@ func adminInbox(db *sql.DB, out io.Writer) error {
 	rows.Close()
 
 	logs := []adminLogItem{}
-	rows, err = db.Query(`SELECT ml.id, ml.case_code, COALESCE(u.handle, ''), COALESCE(ml.target_post_id, 0), ml.board_name, ml.rule, ml.action, ml.summary, ml.appeal_status, ml.created_at
-		FROM moderation_logs ml LEFT JOIN users u ON u.id = ml.target_user_id
-		ORDER BY ml.id DESC LIMIT 25`)
+	rows, err = db.Query(`SELECT ml.id, ml.case_code, COALESCE(u.handle, ''), COALESCE(ml.target_post_id, 0), ml.board_name, ml.target_kind, ml.rule, ml.action, ml.basis, ml.summary, COALESCE(a.id, 0), ml.appeal_status, ml.resolution, ml.created_at
+		FROM moderation_logs ml
+		LEFT JOIN users u ON u.id = ml.target_user_id
+		LEFT JOIN appeals a ON a.log_id = ml.id
+		ORDER BY ml.id DESC LIMIT 50`)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var l adminLogItem
-		if err := rows.Scan(&l.ID, &l.CaseCode, &l.Handle, &l.TargetPostID, &l.BoardName, &l.Rule, &l.Action, &l.Summary, &l.AppealStatus, &l.CreatedAt); err != nil {
+		if err := rows.Scan(&l.ID, &l.CaseCode, &l.Handle, &l.TargetPostID, &l.BoardName, &l.TargetKind, &l.Rule, &l.Action, &l.Basis, &l.Summary, &l.AppealID, &l.AppealStatus, &l.Resolution, &l.CreatedAt); err != nil {
 			rows.Close()
 			return err
 		}
@@ -2706,7 +2925,7 @@ func loadAuthorInspect(db *sql.DB, uid int64) (*adminAuthorInspect, error) {
 
 	tx, err := db.Begin()
 	if err == nil {
-		lvl, _, _ := recentViolationStateTx(tx, uid, time.Now().UTC(), 0)
+		lvl, _, _, _ := recentViolationStateTx(tx, uid, time.Now().UTC(), 0)
 		_ = tx.Rollback()
 		a.Recent12mLevel = lvl
 	}
@@ -2715,15 +2934,16 @@ func loadAuthorInspect(db *sql.DB, uid int64) (*adminAuthorInspect, error) {
 	a.AutoRule10To15 = "suspend"
 
 	a.Logs = []adminLogItem{}
-	rows, err := db.Query(`SELECT id, case_code, COALESCE(target_post_id, 0), board_name, rule, action, summary, appeal_status, created_at
-		FROM moderation_logs WHERE target_user_id = ? ORDER BY id DESC LIMIT 15`, uid)
+	rows, err := db.Query(`SELECT ml.id, ml.case_code, COALESCE(ml.target_post_id, 0), ml.board_name, ml.target_kind, ml.rule, ml.action, ml.basis, ml.summary, COALESCE(a.id, 0), ml.appeal_status, ml.resolution, ml.created_at
+		FROM moderation_logs ml LEFT JOIN appeals a ON a.log_id = ml.id
+		WHERE ml.target_user_id = ? ORDER BY ml.id DESC LIMIT 15`, uid)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var l adminLogItem
 		l.Handle = a.Handle
-		if err := rows.Scan(&l.ID, &l.CaseCode, &l.TargetPostID, &l.BoardName, &l.Rule, &l.Action, &l.Summary, &l.AppealStatus, &l.CreatedAt); err != nil {
+		if err := rows.Scan(&l.ID, &l.CaseCode, &l.TargetPostID, &l.BoardName, &l.TargetKind, &l.Rule, &l.Action, &l.Basis, &l.Summary, &l.AppealID, &l.AppealStatus, &l.Resolution, &l.CreatedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -2803,13 +3023,6 @@ func collectHoldMedia(raw string, add func(string)) {
 	}
 	for _, m := range extractSnapMedia(snap) {
 		add(m)
-	}
-	for _, k := range []string{"post", "user", "target"} {
-		if sub, ok := snap[k].(map[string]any); ok {
-			for _, m := range extractSnapMedia(sub) {
-				add(m)
-			}
-		}
 	}
 }
 
@@ -2964,13 +3177,13 @@ func adminInspectReport(db *sql.DB, id int64, out io.Writer) error {
 
 func adminInspectAppeal(db *sql.DB, id int64, out io.Writer) error {
 	var logID, userID int64
-	var caseCode, handle, rule, action, summary, reason, status, decision, createdAt string
+	var caseCode, handle, boardName, targetKind, rule, action, basis, summary, resolution, reason, status, decision, createdAt string
 	var targetPostID sql.NullInt64
 	var decidedAt sql.NullString
-	err := db.QueryRow(`SELECT a.log_id, a.user_id, ml.case_code, u.handle, ml.rule, ml.action, ml.summary, ml.target_post_id,
+	err := db.QueryRow(`SELECT a.log_id, a.user_id, ml.case_code, u.handle, ml.board_name, ml.target_kind, ml.rule, ml.action, ml.basis, ml.summary, ml.resolution, ml.target_post_id,
 		a.reason, a.status, a.decision, a.created_at, a.decided_at
 		FROM appeals a JOIN moderation_logs ml ON ml.id = a.log_id JOIN users u ON u.id = a.user_id WHERE a.id = ?`, id).
-		Scan(&logID, &userID, &caseCode, &handle, &rule, &action, &summary, &targetPostID, &reason, &status, &decision, &createdAt, &decidedAt)
+		Scan(&logID, &userID, &caseCode, &handle, &boardName, &targetKind, &rule, &action, &basis, &summary, &resolution, &targetPostID, &reason, &status, &decision, &createdAt, &decidedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("找不到申訴 #%d。", id)
 	}
@@ -3025,9 +3238,13 @@ func adminInspectAppeal(db *sql.DB, id int64, out io.Writer) error {
 			"log_id":         logID,
 			"case_code":      caseCode,
 			"handle":         handle,
+			"board_name":     boardName,
+			"target_kind":    targetKind,
 			"rule":           rule,
 			"action":         action,
+			"basis":          basis,
 			"summary":        summary,
+			"resolution":     resolution,
 			"target_post_id": targetPostID.Int64,
 			"reason":         reason,
 			"status":         status,
@@ -3035,6 +3252,100 @@ func adminInspectAppeal(db *sql.DB, id int64, out io.Writer) error {
 			"created_at":     createdAt,
 			"decided_at":     decidedAt.String,
 		},
+		"author":   author,
+		"target":   postTarget,
+		"snapshot": holdSnap,
+		"media":    media,
+	})
+}
+
+func adminInspectCase(db *sql.DB, key string, out io.Writer) error {
+	key = strings.TrimSpace(key)
+	var l adminLogItem
+	var targetUserID, targetPostID sql.NullInt64
+	var query string
+	var arg any
+	if n, err := strconv.ParseInt(key, 10, 64); err == nil && n > 0 {
+		query = `SELECT ml.id, ml.case_code, ml.target_user_id, COALESCE(u.handle, ''), ml.target_post_id, ml.board_name, ml.target_kind, ml.rule, ml.action, ml.basis, ml.summary, ml.appeal_status, ml.resolution, ml.created_at
+			FROM moderation_logs ml LEFT JOIN users u ON u.id = ml.target_user_id WHERE ml.id = ?`
+		arg = n
+	} else {
+		query = `SELECT ml.id, ml.case_code, ml.target_user_id, COALESCE(u.handle, ''), ml.target_post_id, ml.board_name, ml.target_kind, ml.rule, ml.action, ml.basis, ml.summary, ml.appeal_status, ml.resolution, ml.created_at
+			FROM moderation_logs ml LEFT JOIN users u ON u.id = ml.target_user_id WHERE UPPER(ml.case_code) = UPPER(?)`
+		arg = key
+	}
+	err := db.QueryRow(query, arg).Scan(&l.ID, &l.CaseCode, &targetUserID, &l.Handle, &targetPostID, &l.BoardName, &l.TargetKind, &l.Rule, &l.Action, &l.Basis, &l.Summary, &l.AppealStatus, &l.Resolution, &l.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("找不到案件 %s。", key)
+	}
+	if err != nil {
+		return err
+	}
+	l.TargetPostID = targetPostID.Int64
+
+	var appeal map[string]any
+	var aid int64
+	var reason, status, decision, apCreated string
+	var decidedAt sql.NullString
+	if db.QueryRow(`SELECT id, reason, status, decision, created_at, decided_at FROM appeals WHERE log_id = ?`, l.ID).
+		Scan(&aid, &reason, &status, &decision, &apCreated, &decidedAt) == nil {
+		l.AppealID = aid
+		appeal = map[string]any{
+			"id":         aid,
+			"reason":     reason,
+			"status":     status,
+			"decision":   decision,
+			"created_at": apCreated,
+			"decided_at": decidedAt.String,
+		}
+	}
+
+	var author *adminAuthorInspect
+	if targetUserID.Valid && targetUserID.Int64 > 0 {
+		author, err = loadAuthorInspect(db, targetUserID.Int64)
+		if err != nil {
+			return err
+		}
+	}
+
+	media := []string{}
+	seenMedia := map[string]bool{}
+	addMedia := func(name string) {
+		if mediaName.MatchString(name) && !seenMedia[name] {
+			seenMedia[name] = true
+			media = append(media, name)
+		}
+	}
+
+	var postTarget *adminPostTarget
+	if targetPostID.Valid && targetPostID.Int64 > 0 {
+		postTarget, err = loadPostTarget(db, targetPostID.Int64)
+		if err != nil {
+			return err
+		}
+		if postTarget != nil {
+			for _, m := range postTarget.Photos {
+				addMedia(m)
+			}
+		}
+	}
+
+	var holdSnap any
+	var snapRaw string
+	if db.QueryRow(`SELECT snapshot_json FROM legal_holds WHERE trigger_kind = 'moderation' AND trigger_id = ? ORDER BY id DESC LIMIT 1`, l.ID).Scan(&snapRaw) == nil && snapRaw != "" {
+		collectHoldMedia(snapRaw, addMedia)
+		var parsed map[string]any
+		if json.Unmarshal([]byte(snapRaw), &parsed) == nil {
+			delete(parsed, "dedup_hex")
+			delete(parsed, "device_tokens")
+			delete(parsed, "write_ips")
+			holdSnap = parsed
+		}
+	}
+
+	return json.NewEncoder(out).Encode(map[string]any{
+		"case":     l,
+		"appeal":   appeal,
 		"author":   author,
 		"target":   postTarget,
 		"snapshot": holdSnap,

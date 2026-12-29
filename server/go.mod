@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/go-webauthn/webauthn v0.18.2
+	// 維持 SQLite 3.53 維護線：不可低於修 WAL-reset 損壞的 3.51.3，暫不升改動查詢規劃器的 3.54
 	modernc.org/sqlite v1.60.1
 )
 

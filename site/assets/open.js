@@ -2,28 +2,22 @@
 	const dataEl = document.getElementById("open-data");
 	if (!dataEl || typeof Chart === "undefined") return;
 
-	let days;
+	let ranges;
 	try {
-		days = JSON.parse(dataEl.textContent || "[]");
+		ranges = JSON.parse(dataEl.textContent || "{}");
 	} catch {
 		return;
 	}
-	if (!Array.isArray(days) || !days.length) return;
+	if (!ranges || typeof ranges !== "object" || !ranges["30d"]?.points?.length) return;
 
 	const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 	const fontFamily = '-apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", system-ui, sans-serif';
-	const labels = days.map((d) => d.label);
-	const cumUsers = days.map((d) => d.cumUsers);
-	const posts = days.map((d) => d.posts);
-	const replies = days.map((d) => d.replies);
-	const maxUsers = Math.max(0, ...cumUsers);
-	const maxActivity = Math.max(0, ...days.map((d) => d.posts + d.replies));
 	const fmt = (n) => n.toLocaleString("zh-TW");
-	const formatDate = (iso) => {
-		const [y, m, d] = iso.split("-");
-		return `${y} 年 ${Number(m)} 月 ${Number(d)} 日`;
-	};
+	const rangeTitles = { "30d": "近 30 天", "3m": "近 3 個月", "1y": "近 1 年", all: "所有時間" };
+	const granWord = { day: "當日新增", week: "當週新增", month: "當月新增" };
 
+	let activeKey = "30d";
+	let series = ranges[activeKey];
 	let theme = palette(darkQuery.matches);
 
 	const hoverGuide = {
@@ -35,7 +29,7 @@
 			const x = active[0].element.x;
 			ctx.save();
 			if (opts.mode === "band") {
-				const slot = (chartArea.right - chartArea.left) / days.length;
+				const slot = (chartArea.right - chartArea.left) / Math.max(1, series.points.length);
 				ctx.fillStyle = theme.band;
 				ctx.fillRect(x - slot / 2, chartArea.top, slot, chartArea.bottom - chartArea.top);
 			} else {
@@ -76,10 +70,10 @@
 	const usersChart = usersCanvas && new Chart(usersCanvas, {
 		type: "line",
 		data: {
-			labels,
+			labels: [],
 			datasets: [{
 				label: "累計帳號",
-				data: cumUsers,
+				data: [],
 				borderColor: theme.coral,
 				borderWidth: 2.25,
 				fill: true,
@@ -93,7 +87,7 @@
 				},
 				cubicInterpolationMode: "monotone",
 				tension: 0.28,
-				pointRadius: (ctx) => (ctx.dataIndex === days.length - 1 ? 3.5 : 0),
+				pointRadius: (ctx) => (ctx.dataIndex === series.points.length - 1 ? 3.5 : 0),
 				pointBackgroundColor: theme.coral,
 				pointBorderColor: theme.surface,
 				pointBorderWidth: 2,
@@ -116,11 +110,12 @@
 					...baseTooltip(),
 					displayColors: false,
 					callbacks: {
-						title: (items) => formatDate(days[items[0].dataIndex].date),
+						title: (items) => series.points[items[0].dataIndex].tip,
 						label: (item) => `累計帳號：${fmt(item.parsed.y)} 個`,
 						afterLabel: (item) => {
-							const n = days[item.dataIndex].newUsers;
-							return n > 0 ? `當日新增：+${fmt(n)} 個` : "當日新增：0 個";
+							const n = series.points[item.dataIndex].newUsers;
+							const prefix = granWord[series.granularity] || "區間新增";
+							return n > 0 ? `${prefix}：+${fmt(n)} 個` : `${prefix}：0 個`;
 						},
 					},
 				},
@@ -140,7 +135,6 @@
 				},
 				y: {
 					beginAtZero: true,
-					suggestedMax: Math.max(4, Math.ceil(maxUsers * 1.15)),
 					border: { display: false },
 					grid: { color: theme.grid },
 					ticks: {
@@ -160,27 +154,27 @@
 	const activityChart = activityCanvas && new Chart(activityCanvas, {
 		type: "bar",
 		data: {
-			labels,
+			labels: [],
 			datasets: [
 				{
 					label: "貼文",
-					data: posts,
+					data: [],
 					backgroundColor: theme.coral,
 					hoverBackgroundColor: theme.coralHover,
-					borderRadius: (ctx) => (replies[ctx.dataIndex] === 0 ? { topLeft: 4, topRight: 4 } : 0),
+					borderRadius: (ctx) => (series.points[ctx.dataIndex]?.replies === 0 ? { topLeft: 4, topRight: 4 } : 0),
 					borderSkipped: "bottom",
-					maxBarThickness: 16,
+					maxBarThickness: 22,
 					barPercentage: 0.72,
 					categoryPercentage: 0.86,
 				},
 				{
 					label: "留言",
-					data: replies,
+					data: [],
 					backgroundColor: theme.sky,
 					hoverBackgroundColor: theme.skyHover,
 					borderRadius: { topLeft: 4, topRight: 4 },
 					borderSkipped: "bottom",
-					maxBarThickness: 16,
+					maxBarThickness: 22,
 					barPercentage: 0.72,
 					categoryPercentage: 0.86,
 				},
@@ -198,7 +192,7 @@
 				tooltip: {
 					...baseTooltip(),
 					callbacks: {
-						title: (items) => formatDate(days[items[0].dataIndex].date),
+						title: (items) => series.points[items[0].dataIndex].tip,
 						labelColor: (item) => ({
 							borderColor: "transparent",
 							backgroundColor: item.datasetIndex === 0 ? theme.coral : theme.sky,
@@ -209,8 +203,8 @@
 							return ` ${item.dataset.label}：${fmt(item.parsed.y)} ${unit}`;
 						},
 						footer: (items) => {
-							const idx = items[0].dataIndex;
-							const sum = posts[idx] + replies[idx];
+							const p = series.points[items[0].dataIndex];
+							const sum = p.posts + p.replies;
 							return sum > 0 ? `合計 ${fmt(sum)} 筆互動` : "";
 						},
 					},
@@ -233,7 +227,6 @@
 				y: {
 					stacked: true,
 					beginAtZero: true,
-					suggestedMax: Math.max(4, Math.ceil(maxActivity * 1.15)),
 					border: { display: false },
 					grid: { color: theme.grid },
 					ticks: {
@@ -248,6 +241,65 @@
 		},
 		plugins: [hoverGuide],
 	});
+
+	const usersSub = document.getElementById("users-sub");
+	const activitySub = document.getElementById("activity-sub");
+	const buttons = Array.from(document.querySelectorAll(".range-tabs button[data-range]"));
+
+	function applyRange(key) {
+		const next = ranges[key];
+		if (!next?.points?.length) return;
+		activeKey = key;
+		series = next;
+
+		const pts = series.points;
+		const labels = pts.map((p) => p.label);
+		const cumUsers = pts.map((p) => p.cumUsers);
+		const posts = pts.map((p) => p.posts);
+		const replies = pts.map((p) => p.replies);
+		const maxUsers = Math.max(0, ...cumUsers);
+		const maxActivity = Math.max(0, ...pts.map((p) => p.posts + p.replies));
+
+		if (usersChart) {
+			usersChart.data.labels = labels;
+			usersChart.data.datasets[0].data = cumUsers;
+			usersChart.options.scales.y.suggestedMax = Math.max(4, Math.ceil(maxUsers * 1.15));
+			usersChart.update("none");
+		}
+		if (activityChart) {
+			activityChart.data.labels = labels;
+			activityChart.data.datasets[0].data = posts;
+			activityChart.data.datasets[1].data = replies;
+			activityChart.options.scales.y.suggestedMax = Math.max(4, Math.ceil(maxActivity * 1.15));
+			activityChart.update("none");
+		}
+
+		const title = rangeTitles[key] || "";
+		if (usersSub) {
+			usersSub.textContent = key === "all"
+				? `累計共 ${fmt(series.usersAdded)} 個帳號`
+				: `${title}新增 ${fmt(series.usersAdded)} 個帳號`;
+		}
+		if (activitySub) {
+			activitySub.textContent = key === "all"
+				? `累計共 ${fmt(series.postsAdded)} 篇貼文・${fmt(series.repliesAdded)} 則留言`
+				: `${title}新增 ${fmt(series.postsAdded)} 篇貼文・${fmt(series.repliesAdded)} 則留言`;
+		}
+		if (usersCanvas) {
+			usersCanvas.setAttribute("aria-label", `${title}有效已驗證帳號數趨勢圖，${usersSub?.textContent || ""}。`);
+		}
+		if (activityCanvas) {
+			activityCanvas.setAttribute("aria-label", `${title}公開貼文與留言數長條圖，${activitySub?.textContent || ""}。`);
+		}
+		for (const btn of buttons) {
+			btn.setAttribute("aria-pressed", String(btn.dataset.range === key));
+		}
+	}
+
+	for (const btn of buttons) {
+		btn.addEventListener("click", () => applyRange(btn.dataset.range));
+	}
+	applyRange(activeKey);
 
 	darkQuery.addEventListener("change", () => {
 		theme = palette(darkQuery.matches);

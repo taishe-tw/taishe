@@ -343,6 +343,7 @@ final class Session {
         do {
             result = try await controller.performRequests([request], options: .preferImmediatelyAvailableCredentials)
         } catch let failure as ASAuthorizationError {
+            // 無可用憑證與手動取消都回 .canceled，僅無憑證時系統會附帶 NSLocalizedFailureReason。
             if failure.code != .canceled {
                 self.error = friendlyError(failure)
             } else if failure.userInfo[NSLocalizedFailureReasonErrorKey] != nil {
@@ -623,6 +624,14 @@ final class Session {
             }
         case 409:
             return failure?.code == "taken" ? .taken : .failed(said)
+        case 422:
+            if failure?.code == "revoked" {
+                return .revoked
+            } else if failure?.code == "expired" {
+                return .expired
+            } else {
+                return .failed(said)
+            }
         case 429:
             return .limited
         default:
@@ -1095,6 +1104,7 @@ func uniqueMentionCount(in text: String) -> Int {
 }
 
 nonisolated final class WithoutToken: NSObject, URLSessionTaskDelegate {
+    // 必須用 completionHandler 版，async 版在 Swift 編譯器會觸發 SILGen 崩潰。
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         var request = request
         request.setValue(nil, forHTTPHeaderField: "Authorization")
@@ -1213,6 +1223,7 @@ enum Verdict: Hashable, Error {
     case verified(String, replaces: Bool = false, muted: Bool = false)
     case taken
     case expired
+    case revoked
     case unsupported
     case unreadable
     case cancelled
@@ -1297,13 +1308,38 @@ struct ModerationRecord: Decodable, Identifiable {
     var id: Int { logId }
     let logId: Int
     let caseCode: String
+    let targetKind: String
     let rule: String
     let action: String
+    let basis: String
     let summary: String
+    let appealStatus: String
+    let resolution: String
     let createdAt: Date
     let appealDeadline: Date
     let canAppeal: Bool
     let appeal: AppealInfo?
+
+    enum CodingKeys: String, CodingKey {
+        case logId, caseCode, targetKind, rule, action, basis, summary, appealStatus, resolution, createdAt, appealDeadline, canAppeal, appeal
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        logId = try c.decode(Int.self, forKey: .logId)
+        caseCode = try c.decodeIfPresent(String.self, forKey: .caseCode) ?? ""
+        targetKind = try c.decodeIfPresent(String.self, forKey: .targetKind) ?? ""
+        rule = try c.decodeIfPresent(String.self, forKey: .rule) ?? ""
+        action = try c.decodeIfPresent(String.self, forKey: .action) ?? ""
+        basis = try c.decodeIfPresent(String.self, forKey: .basis) ?? ""
+        summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        appealStatus = try c.decodeIfPresent(String.self, forKey: .appealStatus) ?? ""
+        resolution = try c.decodeIfPresent(String.self, forKey: .resolution) ?? ""
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        appealDeadline = try c.decode(Date.self, forKey: .appealDeadline)
+        canAppeal = try c.decodeIfPresent(Bool.self, forKey: .canAppeal) ?? false
+        appeal = try c.decodeIfPresent(AppealInfo.self, forKey: .appeal)
+    }
 }
 
 struct NotificationItem: Decodable, Identifiable {

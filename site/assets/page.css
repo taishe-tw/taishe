@@ -1981,7 +1981,7 @@ code {
 	line-height: 1.65;
 }
 
-/* 違規處置紀錄（/log）與公開數據（/open） */
+/* 違規處置紀錄（/cases）與公開數據（/open） */
 .log-filter {
 	display: flex;
 	flex-wrap: wrap;
@@ -2038,15 +2038,27 @@ code {
 	font-weight: 600;
 }
 
+.log-basis {
+	margin: 0 0 .45rem;
+	font-size: .875rem;
+	color: var(--soft);
+}
+
 .log-summary {
 	margin: 0;
 	line-height: 1.82;
 }
 
 .log-appeal {
-	margin: .5rem 0 0;
+	margin: .55rem 0 0;
 	font-size: .90625rem;
+	line-height: 1.75;
 	color: var(--soft);
+}
+
+.log-appeal strong {
+	font-weight: 600;
+	color: var(--body);
 }
 
 .empty {
@@ -2092,7 +2104,7 @@ code {
 	display: grid;
 	grid-template-columns: repeat(3, minmax(0, 1fr));
 	gap: .85rem;
-	margin-bottom: 1.75rem;
+	margin: 1.5rem 0 1.75rem;
 }
 
 /* 三個數字並排才比得出大小，窄螢幕縮小字距也不疊成三層 */
@@ -2148,6 +2160,56 @@ code {
 	font-variant-numeric: tabular-nums;
 }
 
+.range-tabs {
+	display: inline-flex;
+	gap: .15rem;
+	padding: 3px;
+	margin: 0 0 1.1rem;
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	background: var(--surface);
+}
+
+.range-tabs button {
+	min-height: 2.25rem;
+	padding: 0 .85rem;
+	border: 0;
+	border-radius: 7px;
+	background: transparent;
+	color: var(--soft);
+	font: inherit;
+	font-size: .875rem;
+	font-weight: 500;
+	line-height: 1.2;
+	white-space: nowrap;
+	cursor: pointer;
+	transition: background-color .15s ease, color .15s ease;
+}
+
+.range-tabs button:hover {
+	color: var(--ink);
+}
+
+.range-tabs button[aria-pressed="true"] {
+	background: var(--surface-raised);
+	color: var(--ink);
+	font-weight: 600;
+	box-shadow: 0 1px 2px rgb(0 0 0 / .08);
+}
+
+@media (max-width: 30rem) {
+	.range-tabs {
+		display: grid;
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+		width: 100%;
+	}
+
+	.range-tabs button {
+		padding: 0 .25rem;
+		font-size: .8125rem;
+	}
+}
+
 .chart-card {
 	padding: 1.35rem 1.45rem 1.25rem;
 	border: 1px solid var(--line);
@@ -2174,8 +2236,12 @@ code {
 	margin-bottom: 1.1rem;
 }
 
-.chart-head h2 {
+.chart-head h2,
+.chart-head h3 {
 	margin: 0;
+	padding-left: 0;
+	border-left: 0;
+	color: var(--ink);
 	font-size: 1.1875rem;
 }
 

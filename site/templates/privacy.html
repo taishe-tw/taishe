@@ -1,3 +1,4 @@
+{{/* 維持單項一行與穩定語意 id，供日後條文修訂公開逐字 diff */}}
 {{define "main"}}
 {{template "topbar" .}}
 
@@ -11,7 +12,7 @@
 </div>
 
 <div class="tldr" id="summary">
-<p>台社只留維持社群與法定安全所需的最少資料，不存你的護照姓名、照片與證件號碼，也不追蹤閱讀習慣。</p>
+<p>台社只留維持社群運作與法定安全所需的最少資料。</p>
 </div>
 
 <section class="qa" id="controller">
@@ -125,7 +126,7 @@
 <tr id="data-moderation">
 <th scope="row">檢舉、處置、申訴與存證</th>
 <td data-label="誰看得到">當事人可見自身案件與結果，台社營運者與<a href="/terms#gov-tiers">依法調取的機關</a>可見。檢舉人對一般使用者與被檢舉人保密。</td>
-<td data-label="內容與用途">檢舉人、檢舉類別與補充說明、凍結快照、違規處置紀錄、申訴內容與複核結果，以及依法或依約凍結的存證副本，凍結範圍見<a href="#ret-holds">第 4 條分流總表</a>。公開頁 <code>/log</code> 只顯示去識別化摘要。</td>
+<td data-label="內容與用途">檢舉人、檢舉類別與補充說明、凍結快照、違規處置紀錄、申訴內容與複核結果，以及依法或依約凍結的存證副本，凍結範圍見<a href="#ret-holds">第 4 條分流總表</a>。公開頁 <code>/cases</code> 只顯示去識別化摘要。</td>
 </tr>
 <tr id="data-contact-mail">
 <th scope="row">主動來信與著作權通知</th>
@@ -140,7 +141,7 @@
 
 <section class="qa" id="passport">
 <h2><a href="#passport">3. 護照驗證與加密代碼的法律定性</a></h2>
-<p>驗證時僅在台社 iOS App 讀取護照資料頁最下方兩行機讀文字（<code>DG1</code>）與外交部數位簽章（<code>SOD</code>），目前不讀取晶片裡的照片。台社不會儲存你的姓名、照片或證件號碼。</p>
+<p>護照資料的讀取與記憶體暫存範圍見<a href="#collected">第 2 條</a>，以下說明資料庫裡這組加密代碼如何產生、如何保管，以及它在法律上的認定與限制：</p>
 <ul>
 <li id="passport-how"><strong>加密代碼如何產生</strong>：台北伺服器核對外交部數位簽章通過的當下，會把晶片裡的身分證字號（晶片未載身分證字號的護照改用護照號碼）加上獨立金鑰，執行單向運算（HMAC-SHA256）轉成一組加密代碼存入資料庫。原始護照資料隨即自記憶體釋放、不寫入日誌，技術細節見<a href="/verify/details">護照驗證完整技術說明</a>。</li>
 <li id="passport-key"><strong>金鑰保管限制</strong>：這把金鑰與資料庫備份分開存放，即使資料庫備份單獨外洩，缺少金鑰也無法對照出證件號碼。運作中的現行資料庫與金鑰位於同一台主機環境，台社絕不對整台主機硬碟製作快照。</li>
@@ -192,7 +193,7 @@
 </tr>
 <tr id="ret-logs-reports">
 <th scope="row">公開處置紀錄、檢舉與申訴</th>
-<td data-label="保存期間與淘汰方式"><code>/log</code> 僅載明案件編號、日期、版別、條款、處置類型、去識別化摘要與申訴結果，不含 <code>@帳號</code> 與原文，永久保留供公眾檢驗。檢舉判定未違規時立即清空該筆內容快照，其餘已結案檢舉的快照與補充說明於建立滿 <strong>180 天</strong>後清空，僅留類別與結果供治理稽核，刪帳時解除帳號關聯。申訴紀錄於帳號存續期間保留，刪帳時一併清除。</td>
+<td data-label="保存期間與淘汰方式"><code>/cases</code> 僅載明案件編號、日期、版別與標的類型、條款、處置類型、量刑依據、去識別化摘要，以及申訴或主動撤銷結果與去識別化覆核理由，不含 <code>@帳號</code> 與原文，永久保留供公眾檢驗。檢舉判定未違規時立即清空該筆內容快照，其餘已結案檢舉的快照與補充說明於建立滿 <strong>180 天</strong>後清空，僅留類別與結果供治理稽核，刪帳時解除帳號關聯。申訴紀錄於帳號存續期間保留，刪帳時一併清除。</td>
 </tr>
 <tr id="ret-passport-attempts">
 <th scope="row">護照驗證嘗試紀錄</th>
@@ -302,7 +303,7 @@
 </tr>
 <tr id="vendor-aws-us">
 <th scope="row">AWS 美國維吉尼亞州（<code>us-east-1</code>，美國）</th>
-<td data-label="處理資料與隱私限制">承載系統斷線、六類重大安全與違法檢舉及處置申訴的即時維運告警（SNS）。告警訊息只包含內部檢舉或申訴編號、目標編號、類別與狀態，絕不包含貼文內容、<code>@帳號</code> 或檢舉人個資。</td>
+<td data-label="處理資料與隱私限制">承載系統斷線、一般與重大安全檢舉、處置申訴與已註銷護照名單同步異常的維運告警（SNS）。告警訊息只包含內部編號、類別或名單同步狀態，絕不包含貼文內容、<code>@帳號</code>、護照資料或檢舉人個資。</td>
 </tr>
 <tr id="vendor-apple-apns">
 <th scope="row">Apple 推播服務（APNs，境外節點）</th>
@@ -337,7 +338,7 @@
 <li id="self-service"><strong>優先於 App 內自助行使</strong>：你隨時可在「個人頁」修改顯示名稱、自我介紹與大頭貼。也可在「設定 → 帳號與安全 → 匯出個人資料」製作並下載 JSON 匯出檔（欄位明細見<a href="/guide#export">使用說明</a>），或在「設定 → 帳號與安全」管理通行密鑰、重產備用碼、登出其他裝置或經二次驗證後立即刪除帳號。</li>
 <li id="identity-check"><strong>補充查詢與核對本人方式</strong>：
   <ul>
-  <li id="identity-active"><strong>透過 App 站內通知核對本人</strong>：若要查詢尚未納入自助匯出的紀錄，例如按愛心、檢舉、處置或申訴紀錄，請寄信至 <a href="mailto:contact@taishe.tw">contact@taishe.tw</a> 告知你的 <code>@帳號</code>。台社會將一組一次性驗證碼發送到該帳號的 App 站內通知，請你回信提供這組驗證碼以確認本人身分，禁言期間同樣適用。無法確認本人時，為保護原帳號隱私，台社不得揭露或變更任何資料。</li>
+  <li id="identity-active"><strong>透過 App 站內通知核對本人</strong>：若需更正無法於 App 內自行修改的紀錄，或有自助匯出以外的個資查詢需求，請寄信至 <a href="mailto:contact@taishe.tw">contact@taishe.tw</a> 告知你的 <code>@帳號</code>。台社會將一組一次性驗證碼發送到該帳號的 App 站內通知，請你回信提供這組驗證碼以確認本人身分，禁言期間同樣適用。無法確認本人時，為保護原帳號隱私，台社不得揭露或變更任何資料。</li>
   <li id="identity-suspended"><strong>永久停權者匯出資料</strong>：永久停權者可憑原通行密鑰或備用碼登入專屬停權狀態頁自助匯出個人資料。</li>
   </ul>
 </li>
@@ -357,7 +358,7 @@
 <section class="qa" id="minors">
 <h2><a href="#minors">7. 未成年人保護</a></h2>
 <p>未滿 <strong>13 歲</strong>者不得註冊台社帳號。滿 <strong>13 歲</strong>但未滿 <strong>18 歲</strong>的未成年人，須由法定代理人閱讀並同意<a href="/terms">服務條款</a>與本隱私政策，並在 App 感應護照前勾選確認法定代理人同意後，才能完成驗證與建立帳號，伺服器會記錄該次確認狀態。台社不會在驗證流程之外向未成年人蒐集額外個人資料。</p>
-<p>若法定代理人發現未滿 <strong>18 歲</strong>的未成年人未經同意建立帳號，建議優先與未成年人於 App 內自行刪除帳號。若無法直接操作，請寄信至 <a href="mailto:contact@taishe.tw">contact@taishe.tw</a> 告知 <code>@帳號</code> 與情況，且請勿附上證件影本。台社會先發送站內通知要求該帳號限期確認法定代理人同意或說明，並於依法核實法定代理權或接獲主管機關、法院文書時協助限制或刪除帳號。</p>
+<p>若法定代理人發現未滿 <strong>18 歲</strong>的未成年人未經同意建立帳號，請優先與未成年人於 App 內自行刪除帳號。因台社不儲存真實姓名，無法單憑電子郵件核對親子關係與對應帳號，請勿寄送證件影本；若無法自行操作，可來信 <a href="mailto:contact@taishe.tw">contact@taishe.tw</a> 告知 <code>@帳號</code> 與情況，台社得對登記為未成年註冊的帳號發送站內提醒，強制限制或刪除須憑主管機關或法院正式文書辦理。</p>
 </section>
 
 <section class="qa" id="security">

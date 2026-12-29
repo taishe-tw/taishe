@@ -1,7 +1,9 @@
-# local sqlite database
+# local sqlite database & passport revocation cache
 *.db
 *.db-wal
 *.db-shm
+revoked-passports.bin
+.revoked-*.tmp
 
 # uploaded images (S3 in production)
 /media/

@@ -355,6 +355,7 @@ let symbols: [SymbolSpec] = [
         .stroke(circle(12, 12, 8.2)),
         .stroke(polyline([(8.6, 12.2), (10.9, 14.5), (15.6, 9.6)])),
     ]),
+    // 命名 tick 避開與系統 UIImage.checkmark 衝突
     SymbolSpec("tick", [.stroke(polyline([(5.4, 12.6), (9.8, 17.0), (18.6, 7.4)]))]),
     SymbolSpec("copy", [
         .stroke(roundedRect(8.4, 8.4, 11.2, 11.2, 2.2)),

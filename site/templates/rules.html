@@ -1,3 +1,4 @@
+{{/* 維持單項一行與穩定語意 id，供日後規範修訂公開逐字 diff */}}
 {{define "main"}}
 {{template "topbar" .}}
 
@@ -25,7 +26,7 @@
 <li>刻意張貼無關內容干擾討論，或大量張貼沒有個人想法的 AI 灌水內容</li>
 <li>反覆提出不實檢舉，藉機干擾或報復他人</li>
 </ul>
-<p class="rule-safe"><strong>不算違規</strong>：單純不小心發錯主題版，只移除貼文並於公開紀錄註明，不計入違規次數。</p>
+<p class="rule-safe"><strong>不記違規</strong>：單純不小心發錯主題版，只移除貼文並於公開紀錄註明，不計入違規次數。</p>
 </section>
 
 <section class="rule" id="copyright">
@@ -70,7 +71,7 @@
 <a class="chip chip-mute" href="#tiers">初犯禁言 30 天起跳</a>
 </div>
 <p>未經授權，禁止使用特定個人、店家、團體、機關或台社官方的名義與特徵，<mark>讓一般人誤以為你是對方</mark>，也禁止以變造截圖、合成聲音或 AI 換臉偽造他人言行。</p>
-<p class="rule-safe"><strong>不算違規</strong>：單純撞名或明顯梗圖大頭貼不會讓人誤認，不算假冒。<code>@帳號</code> 無心撞名或過度近似時，只收回並開放重設一次，不記違規。</p>
+<p class="rule-safe"><strong>不算違規</strong>：單純撞名或明顯梗圖大頭貼不會讓人誤認，不算假冒。<strong>不記違規</strong>：<code>@帳號</code> 無心撞名或過度近似時，只收回並開放重設一次，不記違規。</p>
 </section>
 
 <section class="rule" id="manipulation">
@@ -79,7 +80,7 @@
 <a class="chip chip-mute" href="#tiers">初犯禁言 30 天起跳</a>
 </div>
 <p>禁止收費或受託假裝一般消費者業配推薦，也禁止用抽獎、現金、折價券等條件利誘他人按愛心或留言操弄排序。<mark>分享自己的作品、商店或服務，必須誠實表明關係</mark>。</p>
-<p class="rule-safe"><strong>不算違規</strong>：符合主題版定位並清楚表明關係的自我介紹。單純分享自己作品卻疏忽未標明身分，只移除貼文不記違規。</p>
+<p class="rule-safe"><strong>不算違規</strong>：符合主題版定位並清楚表明關係的自我介紹。<strong>不記違規</strong>：單純分享自己作品卻疏忽未標明身分，只移除貼文不記違規。</p>
 </section>
 
 <section class="rule" id="unlawful-trade">
@@ -88,7 +89,7 @@
 <a class="chip chip-mute" href="#tiers">初犯禁言 30 天起跳</a>
 </div>
 <p>禁止加價轉售藝文或交通黃牛票、販售搶票外掛、替線上博弈或非法賭博網站導流，以及以個人或未立案團體名義發起公開公益募款。</p>
-<p class="rule-safe"><strong>不算違規</strong>：原價讓票，或依法立案公益團體公告合法募款資訊。無詐騙意圖、因不諳法規發起的個人募款，只移除貼文不記違規。</p>
+<p class="rule-safe"><strong>不算違規</strong>：原價讓票，或依法立案公益團體公告合法募款資訊。<strong>不記違規</strong>：無詐騙意圖、因不諳法規發起的個人募款，只移除貼文不記違規。</p>
 </section>
 
 <section class="rule" id="explicit">
@@ -200,7 +201,7 @@
 <h3 class="exec-step-title">確認違規後的處置與公開</h3>
 </div>
 <div class="exec-step-body">
-<p>確認違規（或名譽爭議認定確實不法侵害）後，會透過站內通知告知條款與理由，並去識別化公開於<a href="/log">違規處置紀錄</a>，同時執行以下處置：</p>
+<p>確認違規（或名譽爭議認定確實不法侵害）後，會透過站內通知告知條款與理由，並去識別化公開於<a href="/cases">違規處置紀錄</a>，同時執行以下處置：</p>
 
 <h4 class="exec-sub" id="takedown">內容移除與檔案處理</h4>
 <ul class="exec-details">
@@ -269,7 +270,7 @@
 
 <ul class="exec-details exec-ban">
 <li><strong>例外直接永久停權</strong>：規則 4–9 雖從禁言 30 天起跳，但若蓄意公開私人住址與家屬危及人身安全（<a href="#privacy">規則 5</a>），或多次蓄意破壞不改，得不經階梯直接永久停權。</li>
-<li><strong>刪帳無法規避永停</strong>：在涉及初犯永久停權之重大違規（規則 5 蓄意肉搜、規則 10–14）審核期間搶先刪除帳號，台社仍可追認永久禁止該身分再註冊，並去識別化公開於<a href="/log">違規處置紀錄</a>。</li>
+<li><strong>刪帳無法規避永停</strong>：在涉及初犯永久停權之重大違規（規則 5 蓄意肉搜、規則 10–14）審核期間搶先刪除帳號，台社仍可追認永久禁止該身分再註冊，並去識別化公開於<a href="/cases">違規處置紀錄</a>。</li>
 <li><strong>法定三次侵權終止</strong>：依《著作權法》累計三次正式侵權移除且未撤銷，台社依法終止服務，不受 12 個月歸零限制（見<a href="#copyright">規則 2</a>）。</li>
 </ul>
 <p class="rule-safe">禁言期間能做與不能做的項目，見<a href="/guide#enforcement">使用說明</a>。</p>
@@ -286,7 +287,7 @@
 </div>
 <div class="exec-step-body">
 <p>對每一筆載有案件編號的處置，都能在 <strong>14 天</strong>內提出 <strong>1 次</strong>申訴。一般帳號於 App 內送出，永久停權者憑原通行密鑰或備用碼登入停權頁申訴，已刪帳遭追認永停者可來信 <a href="mailto:contact@taishe.tw">contact@taishe.tw</a>。</p>
-<p>申訴期間原處置照常執行。複核確認誤判會立刻撤銷，恢復內容、個人檔案或帳號權限，並於<a href="/log">違規處置紀錄</a>註記撤銷。</p>
+<p>申訴期間原處置照常執行。複核確認誤判會立刻撤銷，恢復內容、個人檔案或帳號權限，並於<a href="/cases">違規處置紀錄</a>註記撤銷。</p>
 </div>
 </li>
 </ol>

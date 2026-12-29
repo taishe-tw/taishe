@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- GENERATE_INFOPLIST_FILE 會忽略自訂 INFOPLIST_KEY_*，故自訂鍵集中在此 plist 與 Debug.xcconfig 注入 -->
 <plist version="1.0">
 <dict>
 	<key>AppIdentifierPrefix</key>

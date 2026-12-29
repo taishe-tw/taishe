@@ -4,6 +4,7 @@ tmp_dir = "tmp"
 
 [build]
 cmd = "go build -o ./tmp/taishe ."
+# TAISHE_WEBAUTHN_USER_PREFIX=dev: 避免本機測試與正式版共用同網域時，在 iCloud 鑰匙圈依 userID 互相覆蓋通行密鑰
 full_bin = "sh -c '[ -n \"$TAISHE_VERIFY_KEY\" ] || export TAISHE_VERIFY_KEY_FILE=\"$HOME/.taishe-verify-key\"; [ -n \"$TAISHE_WEBAUTHN_USER_PREFIX\" ] || export TAISHE_WEBAUTHN_USER_PREFIX=\"dev:\"; exec ./tmp/taishe'"
 include_ext = ["go", "html"]
 exclude_dir = ["tmp", "media"]

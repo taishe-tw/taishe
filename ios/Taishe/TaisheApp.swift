@@ -107,6 +107,7 @@ struct Root: View {
                     HotView()
                 }
             } label: {
+                // 手動切換實心與線條客製符號須停用系統變體，避免 TabView 強制套用預設實心
                 Image(session.tab == "hot" ? .flameFill : .flame)
                     .environment(\.symbolVariants, .none)
                     .accessibilityLabel("熱門")
@@ -264,6 +265,7 @@ struct Root: View {
             }
         }
         .errorAlert()
+        // 掛在最外層且在全部 .sheet 之後，確保所有 sheet 都能讀到 session
         .environment(session)
     }
 
@@ -395,6 +397,7 @@ struct Root: View {
                     }
                 }
         }
+        // 隱藏分頁列由外層依 Route.hidesTabBar 控，掛在子頁上返回時會延遲跳出
         .toolbarVisibility((session.paths[tab]?.last?.hidesTabBar ?? false) ? .hidden : .visible, for: .tabBar)
         .overlay(alignment: .bottom) {
             switch session.paths[tab]?.last {
@@ -862,7 +865,7 @@ struct AboutView: View {
         Form {
             Section("公開與規範") {
                 externalRow("社群規範", url: session.site.appending(path: LegalDocument.rules.rawValue))
-                externalRow("違規處置紀錄", url: session.logURL())
+                externalRow("違規處置紀錄", url: session.casesURL())
                 externalRow("公開數據", url: session.site.appending(path: "open"))
                 externalRow("開源程式碼", url: URL(string: "https://github.com/taishe-tw/taishe")!)
             }

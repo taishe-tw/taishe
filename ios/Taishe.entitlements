@@ -4,6 +4,7 @@
 <dict>
 	<key>aps-environment</key>
 	<string>production</string>
+	<!-- 第一項必為 App 專用群組，未指定群組的權杖、帳號與備用碼才不會被通知擴充讀到；只有 pushKey 明寫共用群組 -->
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)$(CFBundleIdentifier)</string>

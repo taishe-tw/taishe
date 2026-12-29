@@ -453,10 +453,22 @@ func actionLabel(_ raw: String) -> String {
     }
 }
 
+func targetKindLabel(_ raw: String) -> String {
+    switch raw {
+    case "post": "主貼文"
+    case "reply": "留言"
+    case "profile": "個人檔案"
+    case "handle": "@帳號"
+    case "account": "帳號"
+    default: ""
+    }
+}
+
 func appealStatusLabel(_ raw: String) -> String {
     switch raw {
-    case "pending": "審核中"
+    case "pending": "申訴審核中"
     case "overturned": "申訴成立，已撤銷處置"
+    case "revoked": "台社主動複查，已撤銷處置"
     case "upheld": "申訴駁回，維持原處置"
     default: raw
     }
@@ -518,7 +530,7 @@ struct SuspendedView: View {
                         }
                         if let code = current.caseCode, !code.isEmpty {
                             Button("查看違規處置紀錄（\(code)）") {
-                                openURL(session.logURL(caseCode: code), prefersInApp: true)
+                                openURL(session.casesURL(caseCode: code), prefersInApp: true)
                             }
                         }
                     }
@@ -691,8 +703,14 @@ struct AppealsView: View {
                                 .foregroundStyle(.secondary)
                         }
                         if !rec.rule.isEmpty {
-                            Text("條款：\(rec.rule)")
+                            let kind = targetKindLabel(rec.targetKind)
+                            Text(kind.isEmpty ? "條款：\(rec.rule)" : "條款：\(rec.rule)（\(kind)）")
                                 .font(.footnote.weight(.medium))
+                        }
+                        if !rec.basis.isEmpty {
+                            Text("量刑依據：\(rec.basis)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                         if !rec.summary.isEmpty {
                             Text(rec.summary)
@@ -701,7 +719,7 @@ struct AppealsView: View {
                         }
                         if !rec.caseCode.isEmpty {
                             Button("查看違規處置紀錄（\(rec.caseCode)）") {
-                                openURL(session.logURL(caseCode: rec.caseCode), prefersInApp: true)
+                                openURL(session.casesURL(caseCode: rec.caseCode), prefersInApp: true)
                             }
                             .font(.footnote)
                             .buttonStyle(.borderless)
@@ -714,6 +732,16 @@ struct AppealsView: View {
                                     .font(.footnote.weight(.semibold))
                                 if !appeal.decision.isEmpty {
                                     Text(appeal.decision)
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        } else if rec.appealStatus == "revoked" || rec.appealStatus == "overturned" {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(appealStatusLabel(rec.appealStatus))
+                                    .font(.footnote.weight(.semibold))
+                                if !rec.resolution.isEmpty {
+                                    Text(rec.resolution)
                                         .font(.footnote)
                                         .foregroundStyle(.secondary)
                                 }
@@ -820,7 +848,7 @@ struct AppealSheet: View {
                     if reasonCount > 1000 {
                         Text("申訴理由最多 1,000 字，超出 \(reasonCount - 1000) 字。").foregroundStyle(.red)
                     } else {
-                        Text("每筆處置限申訴一次。核實為誤判會撤銷處置，並更新違規處置紀錄。" + (reasonCount >= 800 ? "（\(reasonCount) / 1,000 字）" : ""))
+                        Text("每筆處置限申訴一次。複核結果與去識別化理由會同步更新於公開的違規處置紀錄（不揭露你的帳號與原文）。" + (reasonCount >= 800 ? "（\(reasonCount) / 1,000 字）" : ""))
                     }
                 }
             }

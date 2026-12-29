@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/tar"
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -21,9 +23,11 @@ import (
 	"encoding/asn1"
 	"encoding/base32"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"html/template"
@@ -33,20 +37,24 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"math"
 	"math/big"
 	"mime/multipart"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -67,10 +75,15 @@ func main() {
 		log.Fatal(err)
 	}
 	_ = os.Unsetenv("TAISHE_VERIFY_KEY")
-	db := openDB(envOr("TAISHE_DB", "taishe.db"))
+	dbPath := envOr("TAISHE_DB", "taishe.db")
+	db := openDB(dbPath)
 	defer db.Close()
 	if err := verifyDBKey(db, verifyKey); err != nil {
 		log.Fatal(err)
+	}
+	revoked := newRevokedStore(revokedCachePath(dbPath))
+	if err := revoked.load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("載入已註銷護照快取失敗，將重新同步：%v", err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -79,7 +92,7 @@ func main() {
 	log.Printf("台社 server listening on %s", addr)
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           logging(routes(ctx, db, defaultCaps, verifyKey)),
+		Handler:           logging(routes(ctx, db, defaultCaps, verifyKey, revoked)),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -202,16 +215,17 @@ type server struct {
 	wa                 *webauthn.WebAuthn
 	webauthnUserPrefix string
 	uploads            chan struct{}
-	media          *bucket
-	apns           *apns
-	openMu         sync.Mutex
-	openAt         time.Time
-	openCached     webOpenStats
-	reportAlertMu  sync.Mutex
-	reportAlertAt  time.Time
+	revoked            *revokedStore
+	media              *bucket
+	apns               *apns
+	openMu             sync.Mutex
+	openAt             time.Time
+	openCached         webOpenStats
+	reportAlertMu      sync.Mutex
+	reportAlertAt      time.Time
 }
 
-func routes(ctx context.Context, db *sql.DB, c caps, verifyKey []byte) http.Handler {
+func routes(ctx context.Context, db *sql.DB, c caps, verifyKey []byte, revoked *revokedStore) http.Handler {
 	wa, err := webauthn.New(&webauthn.Config{
 		RPID:          rpID,
 		RPDisplayName: "台社",
@@ -225,35 +239,44 @@ func routes(ctx context.Context, db *sql.DB, c caps, verifyKey []byte) http.Hand
 		log.Fatalf("webauthn: %v", err)
 	}
 	s := &server{
-		db:             db,
-		verifyKey:      bytes.Clone(verifyKey),
-		caps:           c,
-		logins:         newThrottle(),
-		confirms:       newThrottle(),
-		passports:      newThrottle(),
-		lookups:        newThrottle(),
-		guestLookups:   newThrottle(),
-		guestReads:     newThrottle(),
-		guestMedia:     newThrottle(),
-		postDaily:      newThrottle(),
-		postBoardHr:    newThrottle(),
-		replyDaily:     newThrottle(),
-		replyBurst:     newThrottle(),
-		edits:          newThrottle(),
-		likeBurst:      newThrottle(),
-		uploadAttempts: newThrottle(),
-		tickets:        &tickets{open: map[string]passportTicket{}, done: map[string]completedTicket{}},
-		challenges:     &challenges{open: map[string]challenge{}},
+		db:                 db,
+		verifyKey:          bytes.Clone(verifyKey),
+		caps:               c,
+		logins:             newThrottle(),
+		confirms:           newThrottle(),
+		passports:          newThrottle(),
+		lookups:            newThrottle(),
+		guestLookups:       newThrottle(),
+		guestReads:         newThrottle(),
+		guestMedia:         newThrottle(),
+		postDaily:          newThrottle(),
+		postBoardHr:        newThrottle(),
+		replyDaily:         newThrottle(),
+		replyBurst:         newThrottle(),
+		edits:              newThrottle(),
+		likeBurst:          newThrottle(),
+		uploadAttempts:     newThrottle(),
+		tickets:            &tickets{open: map[string]passportTicket{}, done: map[string]completedTicket{}},
+		challenges:         &challenges{open: map[string]challenge{}},
 		appealTokens:       &appealTokens{open: map[string]appealToken{}},
 		wa:                 wa,
 		webauthnUserPrefix: os.Getenv("TAISHE_WEBAUTHN_USER_PREFIX"),
 		uploads:            make(chan struct{}, 4),
-		media:          newBucket(),
-		apns:           newAPNs(),
+		revoked:            revoked,
+		media:              newBucket(),
+		apns:               newAPNs(),
 	}
 	go s.sweep(ctx)
 	if s.apns != nil {
 		go s.flushPush(ctx)
+	}
+	if s.revoked != nil {
+		if s.revoked.alert == nil {
+			s.revoked.alert = s.publishAlert
+		}
+		if s.revoked.primaryURL != "" {
+			go s.revoked.runSync(ctx)
+		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
@@ -324,8 +347,8 @@ func routes(ctx context.Context, db *sql.DB, c caps, verifyKey []byte) http.Hand
 	mux.HandleFunc("GET /b/{id}/{$}", webTrimSlash)
 	mux.HandleFunc("GET /p/{id}", s.webPost)
 	mux.HandleFunc("GET /p/{id}/{$}", webTrimSlash)
-	mux.HandleFunc("GET /log", s.webLog)
-	mux.HandleFunc("GET /log/{$}", webTrimSlash)
+	mux.HandleFunc("GET /cases", s.webCases)
+	mux.HandleFunc("GET /cases/{$}", webTrimSlash)
 	mux.HandleFunc("GET /open", s.webOpen)
 	mux.HandleFunc("GET /open/{$}", webTrimSlash)
 	mux.HandleFunc("GET /{name}", s.webUser)
@@ -492,11 +515,20 @@ func extractMentions(texts ...string) []string {
 	return out
 }
 
+const (
+	maxTickets      = 4096
+	maxAppealTokens = 4096
+	maxChallenges   = 4096
+	maxThrottleKeys = 65536
+)
+
 type tickets struct {
-	mu    sync.Mutex
-	open  map[string]passportTicket
-	done  map[string]completedTicket
-	calls int
+	mu       sync.Mutex
+	open     map[string]passportTicket
+	done     map[string]completedTicket
+	calls    int
+	openPeak int
+	donePeak int
 }
 
 type completedTicket struct {
@@ -522,14 +554,14 @@ func (t *tickets) issue(dedup []byte, verifiedAs, expiry string, replaces int64,
 	defer t.mu.Unlock()
 	at := time.Now()
 	t.calls++
-	if t.calls%1024 == 0 {
+	if t.calls%1024 == 0 || len(t.open) >= maxTickets {
 		for k, v := range t.open {
-			if v.expires.Before(at) {
+			if !v.expires.After(at) {
 				delete(t.open, k)
 			}
 		}
 		for k, v := range t.done {
-			if v.expires.Before(at) {
+			if !v.expires.After(at) {
 				delete(t.done, k)
 			}
 		}
@@ -539,6 +571,16 @@ func (t *tickets) issue(dedup []byte, verifiedAs, expiry string, replaces int64,
 			delete(t.open, k)
 		}
 	}
+	for len(t.open) >= maxTickets {
+		var oldest string
+		var oldestExp time.Time
+		for k, v := range t.open {
+			if oldest == "" || v.expires.Before(oldestExp) {
+				oldest, oldestExp = k, v.expires
+			}
+		}
+		delete(t.open, oldest)
+	}
 	t.open[id] = passportTicket{
 		dedup:             bytes.Clone(dedup),
 		verifiedAs:        verifiedAs,
@@ -547,6 +589,7 @@ func (t *tickets) issue(dedup []byte, verifiedAs, expiry string, replaces int64,
 		guardianConsented: guardianConsented,
 		expires:           at.Add(15 * time.Minute),
 	}
+	t.openPeak = max(t.openPeak, len(t.open))
 	return id
 }
 
@@ -583,6 +626,7 @@ func (t *tickets) restore(id string, v passportTicket) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.open[id] = v
+	t.openPeak = max(t.openPeak, len(t.open))
 }
 
 func (t *tickets) complete(id string, c completedTicket) {
@@ -594,7 +638,26 @@ func (t *tickets) complete(id string, c completedTicket) {
 	if t.done == nil {
 		t.done = map[string]completedTicket{}
 	}
+	if len(t.done) >= maxTickets {
+		at := time.Now()
+		for k, v := range t.done {
+			if !v.expires.After(at) {
+				delete(t.done, k)
+			}
+		}
+		for len(t.done) >= maxTickets {
+			var oldest string
+			var oldestExp time.Time
+			for k, v := range t.done {
+				if oldest == "" || v.expires.Before(oldestExp) {
+					oldest, oldestExp = k, v.expires
+				}
+			}
+			delete(t.done, oldest)
+		}
+	}
 	t.done[id] = c
+	t.donePeak = max(t.donePeak, len(t.done))
 }
 
 func (t *tickets) completed(id string) (completedTicket, bool) {
@@ -606,6 +669,19 @@ func (t *tickets) completed(id string) (completedTicket, bool) {
 		return completedTicket{}, false
 	}
 	return v, true
+}
+
+func (t *tickets) invalidateUser(userID int64) {
+	if t == nil || userID == 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for k, v := range t.done {
+		if v.userID == userID {
+			delete(t.done, k)
+		}
+	}
 }
 
 func (t *tickets) prune() {
@@ -620,10 +696,28 @@ func (t *tickets) prune() {
 			delete(t.open, k)
 		}
 	}
+	if len(t.open) == 0 && t.openPeak > 0 {
+		t.open = map[string]passportTicket{}
+		t.openPeak = 0
+	} else if t.openPeak > 1024 && len(t.open) < t.openPeak/4 {
+		fresh := make(map[string]passportTicket, len(t.open))
+		maps.Copy(fresh, t.open)
+		t.open = fresh
+		t.openPeak = len(fresh)
+	}
 	for k, v := range t.done {
 		if !v.expires.After(at) {
 			delete(t.done, k)
 		}
+	}
+	if len(t.done) == 0 && t.donePeak > 0 {
+		t.done = map[string]completedTicket{}
+		t.donePeak = 0
+	} else if t.donePeak > 1024 && len(t.done) < t.donePeak/4 {
+		fresh := make(map[string]completedTicket, len(t.done))
+		maps.Copy(fresh, t.done)
+		t.done = fresh
+		t.donePeak = len(fresh)
 	}
 }
 
@@ -631,6 +725,7 @@ type appealTokens struct {
 	mu    sync.Mutex
 	open  map[string]appealToken
 	calls int
+	peak  int
 }
 
 type appealToken struct {
@@ -644,14 +739,25 @@ func (a *appealTokens) issue(userID int64) string {
 	defer a.mu.Unlock()
 	at := time.Now()
 	a.calls++
-	if a.calls%1024 == 0 {
+	if a.calls%1024 == 0 || len(a.open) >= maxAppealTokens {
 		for k, v := range a.open {
-			if v.expires.Before(at) {
+			if !v.expires.After(at) {
 				delete(a.open, k)
 			}
 		}
 	}
+	for len(a.open) >= maxAppealTokens {
+		var oldest string
+		var oldestExp time.Time
+		for k, v := range a.open {
+			if oldest == "" || v.expires.Before(oldestExp) {
+				oldest, oldestExp = k, v.expires
+			}
+		}
+		delete(a.open, oldest)
+	}
 	a.open[tok] = appealToken{userID: userID, expires: at.Add(time.Hour)}
+	a.peak = max(a.peak, len(a.open))
 	return tok
 }
 
@@ -677,6 +783,15 @@ func (a *appealTokens) prune() {
 		if !v.expires.After(at) {
 			delete(a.open, k)
 		}
+	}
+	if len(a.open) == 0 && a.peak > 0 {
+		a.open = map[string]appealToken{}
+		a.peak = 0
+	} else if a.peak > 1024 && len(a.open) < a.peak/4 {
+		fresh := make(map[string]appealToken, len(a.open))
+		maps.Copy(fresh, a.open)
+		a.open = fresh
+		a.peak = len(fresh)
 	}
 }
 
@@ -708,7 +823,7 @@ func (s *server) readPassport(w http.ResponseWriter, r *http.Request) ([]byte, s
 		writeError(w, http.StatusBadRequest, "請先閱讀並同意服務條款與隱私政策。")
 		return nil, "", false, false
 	}
-	id, expiry, minor, err := passportID(in.DG1, in.SOD)
+	id, doc, expiry, minor, err := passportID(in.DG1, in.SOD)
 	if err != nil {
 		log.Printf("verify passport: %v", err)
 		if errors.Is(err, errForeign) {
@@ -730,7 +845,28 @@ func (s *server) readPassport(w http.ResponseWriter, r *http.Request) ([]byte, s
 	}
 	if !time.Now().Before(expiry.AddDate(0, 0, 1)) {
 		s.recordAttempt("expired", nil)
-		writeError(w, http.StatusUnprocessableEntity, "這本護照已經過期，請使用仍在效期內的護照。")
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error": "這本護照已經過期，請使用仍在效期內的護照。",
+			"code":  "expired",
+		})
+		return nil, "", false, false
+	}
+	// 先檢查註銷名單再查去重表，同時堵住掛失新照奪帳與探測帳號存在
+	revoked, ready := s.revoked.check(doc)
+	if !ready {
+		s.recordAttempt("revoked_unavailable", nil)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": "暫時無法確認護照註銷狀態，請稍後再試。",
+			"code":  "revoked_unavailable",
+		})
+		return nil, "", false, false
+	}
+	if revoked {
+		s.recordAttempt("revoked", nil)
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error": "這本護照已註銷，請使用有效的新護照。",
+			"code":  "revoked",
+		})
 		return nil, "", false, false
 	}
 	return dedupMAC(s.verifyKey, id), expiry.Format("2006-01-02"), minor && in.GuardianConsent, true
@@ -793,7 +929,7 @@ func (s *server) verifyPassport(w http.ResponseWriter, r *http.Request) {
 	err := s.db.QueryRow(`SELECT id, passport_expiry, suspended_at, muted_until FROM users WHERE dedup_key = ?`, dedup).
 		Scan(&owner, &storedExpiry, &suspended, &muted)
 	if err == nil {
-		// 只有非停權且效期嚴格更新的新換發護照，才能覆蓋舊本（禁言期間僅能接手原帳號，不可作廢改開新帳號）
+		// 現行中華民國護照晶片無硬體防複製（無 DG14/DG15），絕不開放單憑同本護照重登；僅非停權且效期嚴格更新的新換發護照可覆蓋舊本（禁言期間僅能接手，不可作廢重開）
 		if !suspended.Valid && storedExpiry != "" && expStr > storedExpiry {
 			isMuted := muted.Valid && muted.String > at
 			s.recordAttempt("replace_ok", owner)
@@ -866,9 +1002,9 @@ func (s *server) createAccount(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "備用碼格式不正確。")
 			return
 		}
-		// 網路斷線重試冪等：同一張驗證票與同一組客戶端備用碼已建完帳號時直接補發 session，避免鎖死帳號
+		// 網路斷線重試冪等：同一張驗證票與同一組客戶端備用碼已建完帳號時直接補發 session，若備用碼已重換則失效
 		if done, exists := s.tickets.completed(in.Ticket); exists && done.handle == handle && done.recoveryHash == hash {
-			a, err := s.scanAccount(s.db.QueryRow(accountSelect+` FROM users WHERE id = ? AND suspended_at IS NULL`, done.userID))
+			a, err := s.scanAccount(s.db.QueryRow(accountSelect+` FROM users WHERE id = ? AND suspended_at IS NULL AND recovery_hash = ?`, done.userID, hash))
 			if err == nil {
 				if token, serr := createSession(s.db, a.ID); serr == nil {
 					writeJSON(w, http.StatusCreated, map[string]any{"token": token, "recovery": code, "account": a})
@@ -1058,7 +1194,7 @@ func (s *server) reclaimAccount(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if done, exists := s.tickets.completed(in.Ticket); exists && done.handle == "" && done.recoveryHash == nextHash {
-			a, err := s.scanAccount(s.db.QueryRow(accountSelect+` FROM users WHERE id = ? AND suspended_at IS NULL`, done.userID))
+			a, err := s.scanAccount(s.db.QueryRow(accountSelect+` FROM users WHERE id = ? AND suspended_at IS NULL AND recovery_hash = ?`, done.userID, nextHash))
 			if err == nil {
 				if token, serr := createSession(s.db, a.ID); serr == nil {
 					writeJSON(w, http.StatusOK, map[string]any{"token": token, "recovery": code, "account": a})
@@ -1199,9 +1335,10 @@ func (s *server) loadSuspendedInfo(userID int64, includeToken bool) suspendedInf
 	var logID sql.NullInt64
 	_ = s.db.QueryRow(`SELECT handle, COALESCE(suspended_at, ''), suspend_rule, suspend_reason, suspend_log_id FROM users WHERE id = ?`, userID).
 		Scan(&info.Handle, &info.SuspendedAt, &info.Rule, &info.Reason, &logID)
+	var logAppealStatus string
 	if logID.Valid {
 		info.LogID = logID.Int64
-		_ = s.db.QueryRow(`SELECT case_code FROM moderation_logs WHERE id = ?`, logID.Int64).Scan(&info.CaseCode)
+		_ = s.db.QueryRow(`SELECT case_code, COALESCE(appeal_status, '') FROM moderation_logs WHERE id = ?`, logID.Int64).Scan(&info.CaseCode, &logAppealStatus)
 	}
 	deadline := time.Now().UTC()
 	if t, err := time.Parse(time.RFC3339, info.SuspendedAt); err == nil {
@@ -1216,7 +1353,7 @@ func (s *server) loadSuspendedInfo(userID int64, includeToken bool) suspendedInf
 		if err == nil {
 			ap.DecidedAt = decided.String
 			info.Appeal = &ap
-		} else {
+		} else if logAppealStatus == "" {
 			info.CanAppeal = time.Now().UTC().Before(deadline)
 		}
 	}
@@ -1354,6 +1491,7 @@ func (s *server) loadWebAuthnUser(userID int64) (webauthnUser, error) {
 	return wu, rows.Err()
 }
 
+// 存完整 webauthn.Credential JSON：go-webauthn 驗證同步通行密鑰時會比對 BE/BS 旗標。
 func (s *server) saveCredential(cred *webauthn.Credential) {
 	if raw, err := json.Marshal(cred); err == nil {
 		_, _ = s.db.Exec(`UPDATE passkeys SET credential = ?, last_used_at = ? WHERE id = ?`, raw, now(), cred.ID)
@@ -1645,6 +1783,7 @@ type challenges struct {
 	mu    sync.Mutex
 	open  map[string]challenge
 	calls int
+	peak  int
 }
 
 type challenge struct {
@@ -1659,9 +1798,9 @@ func (c *challenges) save(user int64, kind string, session webauthn.SessionData)
 	defer c.mu.Unlock()
 	at := time.Now()
 	c.calls++
-	if c.calls%4096 == 0 {
+	if c.calls%4096 == 0 || len(c.open) >= maxChallenges {
 		for k, ch := range c.open {
-			if ch.expires.Before(at) {
+			if !ch.expires.After(at) {
 				delete(c.open, k)
 			}
 		}
@@ -1673,7 +1812,25 @@ func (c *challenges) save(user int64, kind string, session webauthn.SessionData)
 			}
 		}
 	}
+	for len(c.open) >= maxChallenges {
+		var victim, anonVictim string
+		var victimExp, anonExp time.Time
+		for k, ch := range c.open {
+			if ch.user == 0 && (anonVictim == "" || ch.expires.Before(anonExp)) {
+				anonVictim, anonExp = k, ch.expires
+			}
+			if victim == "" || ch.expires.Before(victimExp) {
+				victim, victimExp = k, ch.expires
+			}
+		}
+		if anonVictim != "" {
+			delete(c.open, anonVictim)
+		} else {
+			delete(c.open, victim)
+		}
+	}
 	c.open[session.Challenge] = challenge{user: user, kind: kind, session: session, expires: at.Add(5 * time.Minute)}
+	c.peak = max(c.peak, len(c.open))
 }
 
 func (c *challenges) take(key string) (challenge, bool) {
@@ -1695,6 +1852,15 @@ func (c *challenges) prune() {
 		if !ch.expires.After(at) {
 			delete(c.open, k)
 		}
+	}
+	if len(c.open) == 0 && c.peak > 0 {
+		c.open = map[string]challenge{}
+		c.peak = 0
+	} else if c.peak > 1024 && len(c.open) < c.peak/4 {
+		fresh := make(map[string]challenge, len(c.open))
+		maps.Copy(fresh, c.open)
+		c.open = fresh
+		c.peak = len(fresh)
 	}
 }
 
@@ -1871,15 +2037,25 @@ func (s *server) setAvatar(w http.ResponseWriter, r *http.Request, user int64) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if in.Name != "" {
-		var n int
-		_ = s.db.QueryRow(`SELECT count(*) FROM media WHERE name = ? AND owner_id = ? AND post_id IS NULL AND held_until IS NULL`, in.Name, user).Scan(&n)
-		if n != 1 {
-			writeError(w, http.StatusBadRequest, "請先上傳圖片。")
-			return
+	tx, err := s.db.Begin()
+	if err == nil {
+		defer tx.Rollback()
+		if in.Name != "" {
+			var n int
+			err = tx.QueryRow(`SELECT count(*) FROM media WHERE name = ? AND owner_id = ? AND post_id IS NULL AND held_until IS NULL`, in.Name, user).Scan(&n)
+			if err == nil && n != 1 {
+				writeError(w, http.StatusBadRequest, "請先上傳圖片。")
+				return
+			}
+		}
+		if err == nil {
+			_, err = tx.Exec(`UPDATE users SET avatar = ? WHERE id = ?`, in.Name, user)
+		}
+		if err == nil {
+			err = tx.Commit()
 		}
 	}
-	if _, err := s.db.Exec(`UPDATE users SET avatar = ? WHERE id = ?`, in.Name, user); err != nil {
+	if err != nil {
 		log.Printf("set avatar: %v", err)
 		writeError(w, http.StatusInternalServerError, "無法更換大頭貼，請稍後再試。")
 		return
@@ -1906,40 +2082,69 @@ func (s *server) exportMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type exportAccount struct {
-		Handle      string `json:"handle"`
-		DisplayName string `json:"display_name"`
-		Bio         string `json:"bio"`
-		Avatar      string `json:"avatar"`
-		VerifiedAs  string `json:"verified_as"`
-		CreatedAt   string `json:"created_at"`
-	}
-	type exportPost struct {
-		ID        int64    `json:"id"`
-		ParentID  int64    `json:"parent_id,omitempty"`
-		Board     string   `json:"board"`
-		Title     string   `json:"title,omitempty"`
-		Text      string   `json:"text"`
-		Photos    []string `json:"photos,omitempty"`
-		CreatedAt string   `json:"created_at"`
-		EditedAt  string   `json:"edited_at,omitempty"`
-		Likes     int      `json:"likes"`
-		Replies   int      `json:"replies"`
-	}
-	type exportSaved struct {
-		PostID    int64  `json:"post_id"`
-		ParentID  int64  `json:"parent_id,omitempty"`
-		Board     string `json:"board"`
-		Author    string `json:"author"`
-		Title     string `json:"title,omitempty"`
-		Text      string `json:"text"`
-		CreatedAt string `json:"created_at"`
+		Handle              string `json:"handle"`
+		DisplayName         string `json:"display_name"`
+		Bio                 string `json:"bio"`
+		Avatar              string `json:"avatar"`
+		VerifiedAs          string `json:"verified_as"`
+		CreatedAt           string `json:"created_at"`
+		TermsVersion        string `json:"terms_version,omitempty"`
+		GuardianConsented   bool   `json:"guardian_consented,omitempty"`
+		PassportExpiry      string `json:"passport_expiry,omitempty"`
+		MutedUntil          string `json:"muted_until,omitempty"`
+		SuspendedAt         string `json:"suspended_at,omitempty"`
+		SuspendRule         string `json:"suspend_rule,omitempty"`
+		SuspendReason       string `json:"suspend_reason,omitempty"`
+		ViolationLevel      int    `json:"violation_level,omitempty"`
+		LastViolationAt     string `json:"last_violation_at,omitempty"`
+		HandleResetRequired bool   `json:"handle_reset_required,omitempty"`
+		HandleResetFrom     string `json:"handle_reset_from,omitempty"`
+		AllowMentions       bool   `json:"allow_mentions"`
+		NotifyReply         bool   `json:"notify_reply"`
+		NotifyMention       bool   `json:"notify_mention"`
+		NotifyLike          bool   `json:"notify_like"`
+		NotifyReport        bool   `json:"notify_report"`
 	}
 	var acct exportAccount
-	if err := s.db.QueryRow(`SELECT handle, display_name, bio, avatar, verified_as, created_at FROM users WHERE id = ?`, user).
-		Scan(&acct.Handle, &acct.DisplayName, &acct.Bio, &acct.Avatar, &acct.VerifiedAs, &acct.CreatedAt); err != nil {
+	if err := s.db.QueryRow(`SELECT handle, display_name, bio, avatar, verified_as, created_at, terms_version, guardian_consented, passport_expiry,
+		COALESCE(muted_until, ''), COALESCE(suspended_at, ''), suspend_rule, suspend_reason, violation_level, COALESCE(last_violation_at, ''),
+		handle_reset_required, handle_reset_from, allow_mentions, notify_reply, notify_mention, notify_like, notify_report
+		FROM users WHERE id = ?`, user).
+		Scan(&acct.Handle, &acct.DisplayName, &acct.Bio, &acct.Avatar, &acct.VerifiedAs, &acct.CreatedAt, &acct.TermsVersion, &acct.GuardianConsented, &acct.PassportExpiry,
+			&acct.MutedUntil, &acct.SuspendedAt, &acct.SuspendRule, &acct.SuspendReason, &acct.ViolationLevel, &acct.LastViolationAt,
+			&acct.HandleResetRequired, &acct.HandleResetFrom, &acct.AllowMentions, &acct.NotifyReply, &acct.NotifyMention, &acct.NotifyLike, &acct.NotifyReport); err != nil {
 		log.Printf("export account: %v", err)
 		writeError(w, http.StatusInternalServerError, "無法匯出資料，請稍後再試。")
 		return
+	}
+	type exportPasskey struct {
+		Label      string `json:"label"`
+		CreatedAt  string `json:"created_at"`
+		LastUsedAt string `json:"last_used_at,omitempty"`
+	}
+	passkeys := []exportPasskey{}
+	if rows, err := s.db.Query(`SELECT label, created_at, COALESCE(last_used_at, '') FROM passkeys WHERE user_id = ? ORDER BY created_at DESC`, user); err == nil {
+		for rows.Next() {
+			var pk exportPasskey
+			if rows.Scan(&pk.Label, &pk.CreatedAt, &pk.LastUsedAt) == nil {
+				passkeys = append(passkeys, pk)
+			}
+		}
+		rows.Close()
+	}
+	type exportAttempt struct {
+		Result string `json:"result"`
+		At     string `json:"at"`
+	}
+	attempts := []exportAttempt{}
+	if rows, err := s.db.Query(`SELECT result, at FROM passport_attempts WHERE owner = ? ORDER BY rowid DESC`, user); err == nil {
+		for rows.Next() {
+			var att exportAttempt
+			if rows.Scan(&att.Result, &att.At) == nil {
+				attempts = append(attempts, att)
+			}
+		}
+		rows.Close()
 	}
 	subs := []string{}
 	if rows, err := s.db.Query(`SELECT b.name FROM forum_subscriptions f JOIN forum_boards b ON b.id = f.board_id WHERE f.user_id = ? ORDER BY b.sort_order`, user); err == nil {
@@ -1971,6 +2176,16 @@ func (s *server) exportMe(w http.ResponseWriter, r *http.Request) {
 		}
 		rows.Close()
 	}
+	mutedPosts := []int64{}
+	if rows, err := s.db.Query(`SELECT post_id FROM post_mutes WHERE user_id = ? ORDER BY post_id DESC`, user); err == nil {
+		for rows.Next() {
+			var pid int64
+			if rows.Scan(&pid) == nil {
+				mutedPosts = append(mutedPosts, pid)
+			}
+		}
+		rows.Close()
+	}
 	mediaByPost := map[int64][]string{}
 	if rows, err := s.db.Query(`SELECT post_id, name FROM media WHERE owner_id = ? AND post_id IS NOT NULL ORDER BY post_id, position`, user); err == nil {
 		for rows.Next() {
@@ -1982,6 +2197,38 @@ func (s *server) exportMe(w http.ResponseWriter, r *http.Request) {
 		}
 		rows.Close()
 	}
+	type exportEdit struct {
+		Title        string `json:"title,omitempty"`
+		Text         string `json:"text"`
+		MediaChanged bool   `json:"media_changed,omitempty"`
+		EditedAt     string `json:"edited_at"`
+	}
+	editsByPost := map[int64][]exportEdit{}
+	if rows, err := s.db.Query(`SELECT e.post_id, e.title, e.text, e.media_changed, e.edited_at
+		FROM forum_edits e JOIN forum_posts p ON p.id = e.post_id
+		WHERE p.author_id = ? AND p.deleted_at IS NULL AND p.removed_at IS NULL ORDER BY e.post_id, e.id`, user); err == nil {
+		for rows.Next() {
+			var pid int64
+			var ed exportEdit
+			if rows.Scan(&pid, &ed.Title, &ed.Text, &ed.MediaChanged, &ed.EditedAt) == nil {
+				editsByPost[pid] = append(editsByPost[pid], ed)
+			}
+		}
+		rows.Close()
+	}
+	type exportPost struct {
+		ID        int64        `json:"id"`
+		ParentID  int64        `json:"parent_id,omitempty"`
+		Board     string       `json:"board"`
+		Title     string       `json:"title,omitempty"`
+		Text      string       `json:"text"`
+		Photos    []string     `json:"photos,omitempty"`
+		Edits     []exportEdit `json:"edits,omitempty"`
+		CreatedAt string       `json:"created_at"`
+		EditedAt  string       `json:"edited_at,omitempty"`
+		Likes     int          `json:"likes"`
+		Replies   int          `json:"replies"`
+	}
 	posts, replies := []exportPost{}, []exportPost{}
 	if rows, err := s.db.Query(`SELECT p.id, COALESCE(p.parent_id, 0), COALESCE(b.name, ''), p.title, p.text, p.created_at, COALESCE(p.edited_at, ''), p.likes, p.replies
 		FROM forum_posts p LEFT JOIN forum_boards b ON b.id = p.board_id
@@ -1990,6 +2237,7 @@ func (s *server) exportMe(w http.ResponseWriter, r *http.Request) {
 			var p exportPost
 			if rows.Scan(&p.ID, &p.ParentID, &p.Board, &p.Title, &p.Text, &p.CreatedAt, &p.EditedAt, &p.Likes, &p.Replies) == nil {
 				p.Photos = mediaByPost[p.ID]
+				p.Edits = editsByPost[p.ID]
 				if p.ParentID == 0 {
 					posts = append(posts, p)
 				} else {
@@ -1999,29 +2247,138 @@ func (s *server) exportMe(w http.ResponseWriter, r *http.Request) {
 		}
 		rows.Close()
 	}
-	saved := []exportSaved{}
+	type exportRef struct {
+		PostID    int64  `json:"post_id"`
+		ParentID  int64  `json:"parent_id,omitempty"`
+		Board     string `json:"board"`
+		Author    string `json:"author"`
+		Title     string `json:"title,omitempty"`
+		Text      string `json:"text"`
+		CreatedAt string `json:"created_at"`
+	}
+	saved := []exportRef{}
 	if rows, err := s.db.Query(`SELECT p.id, COALESCE(p.parent_id, 0), COALESCE(b.name, ''), COALESCE(u.handle, ''), p.title, p.text, p.created_at
 		FROM forum_saves sv JOIN forum_posts p ON p.id = sv.post_id
 		LEFT JOIN forum_boards b ON b.id = p.board_id
 		LEFT JOIN users u ON u.id = p.author_id
 		WHERE sv.user_id = ? AND u.suspended_at IS NULL AND p.deleted_at IS NULL AND p.removed_at IS NULL AND p.hidden_at IS NULL ORDER BY sv.id DESC`, user); err == nil {
 		for rows.Next() {
-			var sv exportSaved
+			var sv exportRef
 			if rows.Scan(&sv.PostID, &sv.ParentID, &sv.Board, &sv.Author, &sv.Title, &sv.Text, &sv.CreatedAt) == nil {
 				saved = append(saved, sv)
 			}
 		}
 		rows.Close()
 	}
+	likes := []exportRef{}
+	if rows, err := s.db.Query(`SELECT p.id, COALESCE(p.parent_id, 0), COALESCE(b.name, ''), COALESCE(u.handle, ''), p.title, p.text, p.created_at
+		FROM forum_likes l JOIN forum_posts p ON p.id = l.post_id
+		LEFT JOIN forum_boards b ON b.id = p.board_id
+		LEFT JOIN users u ON u.id = p.author_id
+		WHERE l.user_id = ? AND u.suspended_at IS NULL AND p.deleted_at IS NULL AND p.removed_at IS NULL AND p.hidden_at IS NULL ORDER BY l.id DESC`, user); err == nil {
+		for rows.Next() {
+			var lk exportRef
+			if rows.Scan(&lk.PostID, &lk.ParentID, &lk.Board, &lk.Author, &lk.Title, &lk.Text, &lk.CreatedAt) == nil {
+				likes = append(likes, lk)
+			}
+		}
+		rows.Close()
+	}
+	type exportNotification struct {
+		Kind      string `json:"kind"`
+		PostID    int64  `json:"post_id,omitempty"`
+		Title     string `json:"title"`
+		Body      string `json:"body"`
+		LogID     int64  `json:"log_id,omitempty"`
+		Pinned    bool   `json:"pinned,omitempty"`
+		ReadAt    string `json:"read_at,omitempty"`
+		CreatedAt string `json:"created_at"`
+	}
+	notifications := []exportNotification{}
+	if rows, err := s.db.Query(`SELECT kind, COALESCE(post_id, 0), title, body, COALESCE(log_id, 0), pinned, COALESCE(read_at, ''), created_at
+		FROM notifications WHERE user_id = ? ORDER BY id DESC`, user); err == nil {
+		for rows.Next() {
+			var n exportNotification
+			if rows.Scan(&n.Kind, &n.PostID, &n.Title, &n.Body, &n.LogID, &n.Pinned, &n.ReadAt, &n.CreatedAt) == nil {
+				notifications = append(notifications, n)
+			}
+		}
+		rows.Close()
+	}
+	// 只匯出本人送出的檢舉，絕不匯出他人對本人的檢舉以保護檢舉人
+	type exportReport struct {
+		Kind       string `json:"kind"`
+		TargetID   int64  `json:"target_id"`
+		Reason     string `json:"reason"`
+		Note       string `json:"note,omitempty"`
+		CreatedAt  string `json:"created_at"`
+		ResolvedAt string `json:"resolved_at,omitempty"`
+		Outcome    string `json:"outcome,omitempty"`
+	}
+	reports := []exportReport{}
+	if rows, err := s.db.Query(`SELECT kind, target_id, reason, note, created_at, COALESCE(resolved_at, ''), outcome
+		FROM reports WHERE reporter_id = ? ORDER BY id DESC`, user); err == nil {
+		for rows.Next() {
+			var rp exportReport
+			if rows.Scan(&rp.Kind, &rp.TargetID, &rp.Reason, &rp.Note, &rp.CreatedAt, &rp.ResolvedAt, &rp.Outcome) == nil {
+				reports = append(reports, rp)
+			}
+		}
+		rows.Close()
+	}
+	type exportAppeal struct {
+		Reason    string `json:"reason"`
+		Status    string `json:"status"`
+		Decision  string `json:"decision,omitempty"`
+		CreatedAt string `json:"created_at"`
+		DecidedAt string `json:"decided_at,omitempty"`
+	}
+	type exportModeration struct {
+		CaseCode     string        `json:"case_code"`
+		TargetPostID int64         `json:"target_post_id,omitempty"`
+		BoardName    string        `json:"board_name,omitempty"`
+		Rule         string        `json:"rule"`
+		Action       string        `json:"action"`
+		Summary      string        `json:"summary"`
+		AppealStatus string        `json:"appeal_status,omitempty"`
+		CreatedAt    string        `json:"created_at"`
+		Appeal       *exportAppeal `json:"appeal,omitempty"`
+	}
+	moderation := []exportModeration{}
+	if rows, err := s.db.Query(`SELECT ml.case_code, COALESCE(ml.target_post_id, 0), ml.board_name, ml.rule, ml.action, ml.summary, ml.appeal_status, ml.created_at,
+		COALESCE(a.id, 0), COALESCE(a.reason, ''), COALESCE(a.status, ''), COALESCE(a.decision, ''), COALESCE(a.created_at, ''), COALESCE(a.decided_at, '')
+		FROM moderation_logs ml LEFT JOIN appeals a ON a.log_id = ml.id AND a.user_id = ml.target_user_id
+		WHERE ml.target_user_id = ? ORDER BY ml.id DESC`, user); err == nil {
+		for rows.Next() {
+			var m exportModeration
+			var aid int64
+			var ap exportAppeal
+			if rows.Scan(&m.CaseCode, &m.TargetPostID, &m.BoardName, &m.Rule, &m.Action, &m.Summary, &m.AppealStatus, &m.CreatedAt,
+				&aid, &ap.Reason, &ap.Status, &ap.Decision, &ap.CreatedAt, &ap.DecidedAt) == nil {
+				if aid > 0 {
+					m.Appeal = &ap
+				}
+				moderation = append(moderation, m)
+			}
+		}
+		rows.Close()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"exported_at":   now(),
-		"account":       acct,
-		"subscriptions": subs,
-		"hidden_boards": hidden,
-		"blocked":       blocked,
-		"posts":         posts,
-		"replies":       replies,
-		"saved":         saved,
+		"exported_at":       now(),
+		"account":           acct,
+		"passkeys":          passkeys,
+		"passport_attempts": attempts,
+		"subscriptions":     subs,
+		"hidden_boards":     hidden,
+		"blocked":           blocked,
+		"muted_posts":       mutedPosts,
+		"posts":             posts,
+		"replies":           replies,
+		"saved":             saved,
+		"likes":             likes,
+		"notifications":     notifications,
+		"reports":           reports,
+		"moderation":        moderation,
 	})
 }
 
@@ -2102,6 +2459,7 @@ func (s *server) rotateRecovery(w http.ResponseWriter, r *http.Request, user int
 		writeError(w, http.StatusInternalServerError, "無法產生新的備用碼，請稍後再試。")
 		return
 	}
+	s.tickets.invalidateUser(user)
 	writeJSON(w, http.StatusOK, map[string]string{"recovery": code})
 }
 
@@ -2128,6 +2486,7 @@ func (s *server) logoutOthers(w http.ResponseWriter, r *http.Request, user int64
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	_, _ = s.db.Exec(`DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`, user, hashHex(token))
 	_, _ = s.db.Exec(`DELETE FROM devices WHERE user_id = ? AND token != ?`, user, in.Device)
+	s.tickets.invalidateUser(user)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -2137,13 +2496,13 @@ func pruneEmptyAncestors(tx *sql.Tx, parentID int64) error {
 			return err
 		}
 		var nextParent sql.NullInt64
-		var deletedAt, removedAt sql.NullString
+		var deletedAt, removedAt, hiddenAt sql.NullString
 		var replies int
-		if err := tx.QueryRow(`SELECT parent_id, deleted_at, removed_at, replies FROM forum_posts WHERE id = ?`, cur).
-			Scan(&nextParent, &deletedAt, &removedAt, &replies); err != nil {
+		if err := tx.QueryRow(`SELECT parent_id, deleted_at, removed_at, hidden_at, replies FROM forum_posts WHERE id = ?`, cur).
+			Scan(&nextParent, &deletedAt, &removedAt, &hiddenAt, &replies); err != nil {
 			return nil
 		}
-		if deletedAt.Valid && !removedAt.Valid && replies == 0 && nextParent.Valid {
+		if deletedAt.Valid && !removedAt.Valid && !hiddenAt.Valid && replies == 0 && nextParent.Valid {
 			cur = nextParent.Int64
 		} else {
 			break
@@ -2187,7 +2546,7 @@ func purgeUser(tx *sql.Tx, user int64, handle, at string) ([]string, error) {
 		`DELETE FROM forum_likes WHERE user_id = ?1`,
 		`DELETE FROM forum_saves WHERE user_id = ?1`,
 		`UPDATE moderation_logs SET appeal_status = '' WHERE target_user_id = ?1 AND appeal_status = 'pending'`,
-		`UPDATE forum_posts SET author_id = NULL, title = '', text = '', deleted_at = COALESCE(deleted_at, ?2), edited_at = NULL WHERE author_id = ?1`,
+		`UPDATE forum_posts SET author_id = NULL, title = '', text = '', deleted_at = COALESCE(deleted_at, ?2), hidden_at = NULL, edited_at = NULL WHERE author_id = ?1`,
 		`DELETE FROM users WHERE id = ?1`,
 	} {
 		if _, err := tx.Exec(q, user, at); err != nil {
@@ -2199,8 +2558,10 @@ func purgeUser(tx *sql.Tx, user int64, handle, at string) ([]string, error) {
 			return nil, err
 		}
 	}
-	if _, err := tx.Exec(`INSERT INTO tombstones (handle) VALUES (?)`, handle); err != nil {
-		return nil, err
+	if handle != "" && !strings.HasPrefix(handle, "r_") {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO tombstones (handle) VALUES (?)`, handle); err != nil {
+			return nil, err
+		}
 	}
 	return removable, nil
 }
@@ -2268,49 +2629,49 @@ var (
 
 const maxDERDepth = 32
 
-func passportID(dg1, sod []byte) (string, time.Time, bool, error) {
+func passportID(dg1, sod []byte) (string, string, time.Time, bool, error) {
 	var none time.Time
 	roots := cscaPEM
 	if path := os.Getenv("TAISHE_CSCA"); path != "" {
 		b, err := os.ReadFile(path)
 		if err != nil {
-			return "", none, false, err
+			return "", "", none, false, err
 		}
 		roots = b
 	}
 	if len(dg1) > 4<<10 || len(sod) > 16<<10 {
-		return "", none, false, errors.New("護照資料太大")
+		return "", "", none, false, errors.New("護照資料太大")
 	}
 	// 先解析 DG1 確認發照國，否則真實外國護照會先在領務局 CSCA 驗章失敗，永遠拿不到外國護照專屬錯誤
 	dg1DER, _, err := der(dg1, 0)
 	if err != nil {
-		return "", none, false, fmt.Errorf("DG1 不是 BER：%w", err)
+		return "", "", none, false, fmt.Errorf("DG1 不是 BER：%w", err)
 	}
 	var outer, inner asn1.RawValue
 	if _, err := asn1.Unmarshal(dg1DER, &outer); err != nil || outer.Tag != 1 {
-		return "", none, false, errors.New("DG1 的外層不對")
+		return "", "", none, false, errors.New("DG1 的外層不對")
 	}
 	if _, err := asn1.Unmarshal(outer.Bytes, &inner); err != nil || inner.Tag != 31 || len(inner.Bytes) != 88 {
-		return "", none, false, errors.New("DG1 不是護照的 MRZ")
+		return "", "", none, false, errors.New("DG1 不是護照的 MRZ")
 	}
 	mrz := string(inner.Bytes)
 	if mrz[0] != 'P' || mrz[2:5] != "TWN" {
-		return "", none, false, errForeign
+		return "", "", none, false, errForeign
 	}
 	sod, _, err = der(sod, 0)
 	if err != nil {
-		return "", none, false, fmt.Errorf("SOD 不是 BER：%w", err)
+		return "", "", none, false, fmt.Errorf("SOD 不是 BER：%w", err)
 	}
 	var wrap asn1.RawValue
 	if _, err := asn1.Unmarshal(sod, &wrap); err != nil || wrap.Class != asn1.ClassApplication || wrap.Tag != 23 {
-		return "", none, false, errors.New("SOD 的外層不對")
+		return "", "", none, false, errors.New("SOD 的外層不對")
 	}
 	var info struct {
 		Type    asn1.ObjectIdentifier
 		Content asn1.RawValue `asn1:"explicit,tag:0"`
 	}
 	if _, err := asn1.Unmarshal(wrap.Bytes, &info); err != nil {
-		return "", none, false, fmt.Errorf("SOD 的 ContentInfo：%w", err)
+		return "", "", none, false, fmt.Errorf("SOD 的 ContentInfo：%w", err)
 	}
 	var signed struct {
 		Version int
@@ -2332,14 +2693,14 @@ func passportID(dg1, sod []byte) (string, time.Time, bool, error) {
 		} `asn1:"set"`
 	}
 	if _, err := asn1.Unmarshal(info.Content.Bytes, &signed); err != nil {
-		return "", none, false, fmt.Errorf("SOD 的 SignedData：%w", err)
+		return "", "", none, false, fmt.Errorf("SOD 的 SignedData：%w", err)
 	}
 	if len(signed.Signers) != 1 || !signed.Encap.Type.Equal(oidLDSSecurityObject) {
-		return "", none, false, errors.New("SOD 簽的不是一個簽署人的 LDSSecurityObject")
+		return "", "", none, false, errors.New("SOD 簽的不是一個簽署人的 LDSSecurityObject")
 	}
 	certs, err := x509.ParseCertificates(signed.Certs.Bytes)
 	if err != nil || len(certs) == 0 {
-		return "", none, false, fmt.Errorf("SOD 裡的 DS 憑證讀不了：%v", err)
+		return "", "", none, false, fmt.Errorf("SOD 裡的 DS 憑證讀不了：%v", err)
 	}
 	var cscas []*x509.Certificate
 	for rest := roots; ; {
@@ -2391,15 +2752,15 @@ func passportID(dg1, sod []byte) (string, time.Time, bool, error) {
 		ds = fallbackDS
 	}
 	if ds == nil {
-		return "", none, false, errors.New("DS 憑證不是領事事務局的 CSCA 簽的")
+		return "", "", none, false, errors.New("DS 憑證不是領事事務局的 CSCA 簽的")
 	}
 	nowTime := time.Now()
 	if nowTime.Before(ds.NotBefore) || nowTime.After(ds.NotAfter) {
-		return "", none, false, errors.New("DS 憑證不在效期內")
+		return "", "", none, false, errors.New("DS 憑證不在效期內")
 	}
 	hash, ok := digests[signer.Digest.Algorithm.String()]
 	if !ok {
-		return "", none, false, fmt.Errorf("SOD 用的雜湊 %v 不收", signer.Digest.Algorithm)
+		return "", "", none, false, fmt.Errorf("SOD 用的雜湊 %v 不收", signer.Digest.Algorithm)
 	}
 	attrs := slices.Clone(signer.Attrs.FullBytes)
 	attrs[0] = 0x31
@@ -2408,7 +2769,7 @@ func passportID(dg1, sod []byte) (string, time.Time, bool, error) {
 		Values asn1.RawValue `asn1:"set"`
 	}
 	if _, err := asn1.UnmarshalWithParams(attrs, &list, "set"); err != nil {
-		return "", none, false, errors.New("SOD 的 signed attributes 不對")
+		return "", "", none, false, errors.New("SOD 的 signed attributes 不對")
 	}
 	var digest []byte
 	for _, a := range list {
@@ -2419,7 +2780,7 @@ func passportID(dg1, sod []byte) (string, time.Time, bool, error) {
 	h := hash.New()
 	h.Write(signed.Encap.Content)
 	if !bytes.Equal(digest, h.Sum(nil)) {
-		return "", none, false, errors.New("SOD 的 messageDigest 對不上")
+		return "", "", none, false, errors.New("SOD 的 messageDigest 對不上")
 	}
 	h = hash.New()
 	h.Write(attrs)
@@ -2439,7 +2800,7 @@ func passportID(dg1, sod []byte) (string, time.Time, bool, error) {
 		err = errors.New("不認得的公鑰")
 	}
 	if err != nil {
-		return "", none, false, fmt.Errorf("SOD 的簽章驗不過：%w", err)
+		return "", "", none, false, fmt.Errorf("SOD 的簽章驗不過：%w", err)
 	}
 	var lds struct {
 		Version int
@@ -2451,11 +2812,11 @@ func passportID(dg1, sod []byte) (string, time.Time, bool, error) {
 		Info asn1.RawValue `asn1:"optional"`
 	}
 	if _, err := asn1.Unmarshal(signed.Encap.Content, &lds); err != nil {
-		return "", none, false, errors.New("LDSSecurityObject 不對")
+		return "", "", none, false, errors.New("LDSSecurityObject 不對")
 	}
 	groupHash, ok := digests[lds.Hash.Algorithm.String()]
 	if !ok {
-		return "", none, false, fmt.Errorf("資料群用的雜湊 %v 不收", lds.Hash.Algorithm)
+		return "", "", none, false, fmt.Errorf("資料群用的雜湊 %v 不收", lds.Hash.Algorithm)
 	}
 	h = groupHash.New()
 	h.Write(dg1)
@@ -2464,13 +2825,13 @@ func passportID(dg1, sod []byte) (string, time.Time, bool, error) {
 		matched = matched || g.Number == 1 && bytes.Equal(g.Hash, h.Sum(nil))
 	}
 	if !matched {
-		return "", none, false, errors.New("DG1 的雜湊對不上 SOD")
+		return "", "", none, false, errors.New("DG1 的雜湊對不上 SOD")
 	}
 	line := mrz[44:]
 	loc := time.FixedZone("Asia/Taipei", 8*60*60)
 	birth, err := time.ParseInLocation("060102", line[13:19], loc)
 	if err != nil {
-		return "", none, false, errors.New("MRZ 的出生日期不對")
+		return "", "", none, false, errors.New("MRZ 的出生日期不對")
 	}
 	nowTaipei := time.Now().In(loc)
 	// MRZ 出生年只有兩位數，落在未來時回推一百年（滿 100 歲以上受限於 MRZ 格式無法與幼童區分）
@@ -2479,25 +2840,26 @@ func passportID(dg1, sod []byte) (string, time.Time, bool, error) {
 	}
 	todayTaipei := time.Date(nowTaipei.Year(), nowTaipei.Month(), nowTaipei.Day(), 0, 0, 0, 0, loc)
 	if birth.AddDate(13, 0, 0).After(todayTaipei) {
-		return "", none, false, errUnderage
+		return "", "", none, false, errUnderage
 	}
 	minor := birth.AddDate(18, 0, 0).After(todayTaipei)
 	expiry, err := time.ParseInLocation("060102", line[21:27], loc)
 	if err != nil {
-		return "", none, false, errors.New("MRZ 的效期不對")
+		return "", "", none, false, errors.New("MRZ 的效期不對")
 	}
+	doc := strings.TrimRight(line[0:9], "<")
+	if !docRe.MatchString(doc) {
+		return "", "", none, false, errors.New("MRZ 的護照號碼不對")
+	}
+	// 新式統一證號刻意不讀標示來源地的第 3 碼；無戶籍國民選用欄為空時改用護照號碼（依規範推論，待借實體護照補測）
 	id := strings.TrimRight(line[28:42], "<")
 	if id == "" {
-		doc := strings.TrimRight(line[0:9], "<")
-		if !docRe.MatchString(doc) {
-			return "", none, false, errors.New("MRZ 的護照號碼不對")
-		}
-		return "pno:" + doc, expiry, minor, nil
+		return "pno:" + doc, doc, expiry, minor, nil
 	}
 	if !idRe.MatchString(id) {
-		return "", none, false, errors.New("MRZ 的選用欄不是證號")
+		return "", "", none, false, errors.New("MRZ 的選用欄不是證號")
 	}
-	return id, expiry, minor, nil
+	return id, doc, expiry, minor, nil
 }
 
 func der(b []byte, depth int) ([]byte, []byte, error) {
@@ -2591,6 +2953,813 @@ func der(b []byte, depth int) ([]byte, []byte, error) {
 		out = append(append(out, 0x80|byte(len(digits))), digits...)
 	}
 	return append(out, content...), rest, nil
+}
+
+const (
+	defaultRevokedURL     = "https://www.boca.gov.tw/dl-2562-dd0fead6dc2440f680a84df1c492b62a.html"
+	defaultRevokedMetaURL = "https://data.gov.tw/api/v2/rest/dataset/138746"
+	revokedCacheMagic     = "TSRVK01\n"
+	revokedHeaderLen      = 8 + 10 + 8 + 4
+	maxRevokedTarBytes    = 128 << 20
+	maxRevokedXMLBytes    = 128 << 20
+	maxRevokedSumBytes    = 4 << 10
+	maxRevokedMetaBytes   = 1 << 20
+	minRevokedPassports   = 100_000
+	maxRevokedPassports   = 10_000_000
+	revokedFetchAlertAge  = 24 * time.Hour
+	revokedDataStaleDays  = 14 // 涵蓋春節最長 9 天連假，避免領務局休假停更誤報
+	revokedAlertCooldown  = 24 * time.Hour
+)
+
+var errRevokedURLMoved = errors.New("領事事務局下載連結已失效或非 tar 檔案")
+
+type revokedSnapshot struct {
+	updateDate string
+	fetchedAt  time.Time
+	entries    [][9]byte
+}
+
+func (s *revokedSnapshot) has(doc string) bool {
+	key, ok := packPassportNumber(doc)
+	if !ok {
+		return false
+	}
+	_, found := slices.BinarySearchFunc(s.entries, key, func(a, b [9]byte) int {
+		return bytes.Compare(a[:], b[:])
+	})
+	return found
+}
+
+// 只於驗證入口比對，不回頭清查既有帳號（清單無註銷原因且大多為正常換照，並守只驗一次承諾）；亦不自動同步領務局 CSCA CRL（實測為空且無固定 API）
+type revokedStore struct {
+	cachePath  string
+	primaryURL string
+	metaURL    string
+	minCount   int
+	client     *http.Client
+	metaClient *http.Client
+	now        func() time.Time
+	alert      func(subject, msg string)
+	current    atomic.Pointer[revokedSnapshot]
+
+	mu               sync.Mutex
+	discoveredURL    string
+	firstFailAt      time.Time
+	lastFailAlertAt  time.Time
+	lastStaleAlertAt time.Time
+}
+
+func revokedCachePath(dbPath string) string {
+	if p := strings.TrimSpace(os.Getenv("TAISHE_REVOKED_CACHE")); p != "" {
+		return p
+	}
+	return filepath.Join(filepath.Dir(dbPath), "revoked-passports.bin")
+}
+
+func newRevokedStore(cachePath string) *revokedStore {
+	primary := envOr("TAISHE_REVOKED_URL", defaultRevokedURL)
+	meta := envOr("TAISHE_REVOKED_META_URL", defaultRevokedMetaURL)
+	return newRevokedStoreWithURLs(cachePath, primary, meta, minRevokedPassports)
+}
+
+func newRevokedStoreWithURLs(cachePath, primaryURL, metaURL string, minCount int) *revokedStore {
+	return &revokedStore{
+		cachePath:  cachePath,
+		primaryURL: primaryURL,
+		metaURL:    metaURL,
+		minCount:   minCount,
+		client: &http.Client{
+			Timeout: 60 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return errors.New("重新導向次數過多")
+				}
+				if !isAllowedRevokedURL(req.URL.String(), primaryURL) {
+					return fmt.Errorf("拒絕跨站重新導向至 %s", req.URL.Host)
+				}
+				return nil
+			},
+		},
+		metaClient: &http.Client{
+			Timeout: 30 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return errors.New("重新導向次數過多")
+				}
+				if !isAllowedMetaURL(req.URL.String(), metaURL) {
+					return fmt.Errorf("拒絕中繼資料跨站重新導向至 %s", req.URL.Host)
+				}
+				return nil
+			},
+		},
+		now: time.Now,
+	}
+}
+
+func newStaticRevokedStore(passnos ...string) *revokedStore {
+	entries := make([][9]byte, 0, len(passnos))
+	for _, p := range passnos {
+		if k, ok := packPassportNumber(p); ok {
+			entries = append(entries, k)
+		}
+	}
+	slices.SortFunc(entries, func(a, b [9]byte) int { return bytes.Compare(a[:], b[:]) })
+	entries = slices.Compact(entries)
+	now := time.Now().UTC()
+	loc := time.FixedZone("Asia/Taipei", 8*60*60)
+	r := &revokedStore{minCount: 0, now: time.Now}
+	r.current.Store(&revokedSnapshot{
+		updateDate: now.In(loc).Format("2006-01-02"),
+		fetchedAt:  now,
+		entries:    entries,
+	})
+	return r
+}
+
+func (r *revokedStore) check(doc string) (revoked, ready bool) {
+	if r == nil {
+		return false, false
+	}
+	snap := r.current.Load()
+	if snap == nil {
+		return false, false
+	}
+	return snap.has(doc), true
+}
+
+func (r *revokedStore) snapshot() *revokedSnapshot {
+	if r == nil {
+		return nil
+	}
+	return r.current.Load()
+}
+
+func (r *revokedStore) load() error {
+	if r == nil || r.cachePath == "" {
+		return os.ErrNotExist
+	}
+	snap, err := loadRevokedCache(r.cachePath, r.minCount)
+	if err != nil {
+		return err
+	}
+	r.current.Store(snap)
+	return nil
+}
+
+func (r *revokedStore) runSync(ctx context.Context) {
+	now := r.now()
+	cur := r.current.Load()
+	if cur != nil {
+		r.checkStaleAlert(now)
+	}
+	consecutiveFails := 0
+	if shouldSyncRevokedNow(now, cur) {
+		if snap, err := r.sync(ctx); err != nil {
+			log.Printf("revoked passports sync: %v", err)
+			consecutiveFails++
+		} else {
+			log.Printf("revoked passports synced: %d entries (update_date=%s)", len(snap.entries), snap.updateDate)
+		}
+	}
+	for {
+		delay := nextRevokedSyncDelay(r.now(), r.current.Load(), consecutiveFails)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return
+		case <-timer.C:
+		}
+		if snap, err := r.sync(ctx); err != nil {
+			log.Printf("revoked passports sync: %v", err)
+			consecutiveFails++
+		} else {
+			log.Printf("revoked passports synced: %d entries (update_date=%s)", len(snap.entries), snap.updateDate)
+			consecutiveFails = 0
+		}
+	}
+}
+
+func (r *revokedStore) checkStaleAlert(now time.Time) {
+	r.mu.Lock()
+	alerts := r.collectAlertsLocked(now, nil)
+	alertFn := r.alert
+	r.mu.Unlock()
+	if alertFn != nil {
+		for _, a := range alerts {
+			alertFn(a.subject, a.msg)
+		}
+	}
+}
+
+type revokedAlert struct {
+	subject string
+	msg     string
+}
+
+func (r *revokedStore) sync(ctx context.Context) (*revokedSnapshot, error) {
+	r.mu.Lock()
+	now := r.now()
+	targetURL := r.primaryURL
+	if r.discoveredURL != "" {
+		targetURL = r.discoveredURL
+	}
+	snap, err := r.downloadAndParse(ctx, targetURL, now)
+	if err != nil && errors.Is(err, errRevokedURLMoved) && r.metaURL != "" {
+		if discovered, derr := r.discoverURL(ctx); derr == nil && discovered != "" && discovered != targetURL {
+			if snap2, err2 := r.downloadAndParse(ctx, discovered, now); err2 == nil {
+				log.Printf("revoked passports: discovered new BOCA URL %s", discovered)
+				r.discoveredURL = discovered
+				snap, err = snap2, nil
+			} else {
+				err = fmt.Errorf("原始網址失效（%v），自動查詢新網址 %s 也失敗：%w", err, discovered, err2)
+			}
+		} else if derr != nil {
+			err = fmt.Errorf("原始網址失效（%v），且查詢政府資料開放平臺失敗：%w", err, derr)
+		}
+	}
+	var saveErr error
+	if err == nil {
+		cur := r.current.Load()
+		if cur != nil && snap.updateDate < cur.updateDate {
+			err = fmt.Errorf("領事事務局名單日期倒退（新=%s 舊=%s）", snap.updateDate, cur.updateDate)
+		} else {
+			if r.cachePath != "" {
+				saveErr = saveRevokedCache(r.cachePath, snap)
+			}
+			r.current.Store(snap)
+			if saveErr == nil {
+				r.firstFailAt = time.Time{}
+			}
+		}
+	}
+	reportErr := err
+	if reportErr == nil {
+		reportErr = saveErr
+	}
+	if reportErr != nil && r.firstFailAt.IsZero() {
+		r.firstFailAt = now
+	}
+	alerts := r.collectAlertsLocked(now, reportErr)
+	alertFn := r.alert
+	r.mu.Unlock()
+	if alertFn != nil {
+		for _, a := range alerts {
+			alertFn(a.subject, a.msg)
+		}
+	}
+	if reportErr != nil {
+		return snap, reportErr
+	}
+	return snap, nil
+}
+
+func (r *revokedStore) collectAlertsLocked(now time.Time, syncErr error) []revokedAlert {
+	var alerts []revokedAlert
+	cur := r.current.Load()
+	if cur == nil {
+		if syncErr != nil && (r.lastFailAlertAt.IsZero() || now.Sub(r.lastFailAlertAt) >= revokedAlertCooldown) {
+			r.lastFailAlertAt = now
+			alerts = append(alerts, revokedAlert{
+				subject: "[Taishe Revoked List] Unavailable",
+				msg: fmt.Sprintf("台社尚未載入領事事務局已註銷護照名單，目前護照驗證已自動暫停（503）。\n錯誤：%v\n手動同步並重載：sudo -u taishe /usr/local/bin/taishe-api admin --db /var/lib/taishe/taishe.db revoked-passports sync && sudo systemctl restart taishe-api",
+					syncErr),
+			})
+		}
+		return alerts
+	}
+	if syncErr != nil && !r.firstFailAt.IsZero() && now.Sub(r.firstFailAt) >= revokedFetchAlertAge {
+		if r.lastFailAlertAt.IsZero() || now.Sub(r.lastFailAlertAt) >= revokedAlertCooldown {
+			r.lastFailAlertAt = now
+			alerts = append(alerts, revokedAlert{
+				subject: "[Taishe Revoked List] Sync Failing >24h",
+				msg: fmt.Sprintf("已註銷護照名單連續更新失敗超過 24 小時，目前仍沿用舊快取（更新日期 %s，共 %d 筆）。\n最新錯誤：%v\n手動檢查：sudo -u taishe /usr/local/bin/taishe-api admin --db /var/lib/taishe/taishe.db revoked-passports status",
+					cur.updateDate, len(cur.entries), syncErr),
+			})
+		}
+	}
+	if age := revokedDateAgeDays(now, cur.updateDate); age >= revokedDataStaleDays {
+		if r.lastStaleAlertAt.IsZero() || now.Sub(r.lastStaleAlertAt) >= revokedAlertCooldown {
+			r.lastStaleAlertAt = now
+			alerts = append(alerts, revokedAlert{
+				subject: "[Taishe Revoked List] Data Stale >14d",
+				msg: fmt.Sprintf("領事事務局已註銷護照名單的資料日期（%s）已停滯 %d 天未更新，目前仍沿用現有快取（共 %d 筆）。\n請確認領事事務局開放資料是否改版或停更：sudo -u taishe /usr/local/bin/taishe-api admin --db /var/lib/taishe/taishe.db revoked-passports status",
+					cur.updateDate, age, len(cur.entries)),
+			})
+		}
+	}
+	return alerts
+}
+
+func (r *revokedStore) downloadAndParse(ctx context.Context, targetURL string, now time.Time) (*revokedSnapshot, error) {
+	if !isAllowedRevokedURL(targetURL, r.primaryURL) {
+		return nil, fmt.Errorf("不允許的下載網址：%s", targetURL)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "taishe-api")
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return nil, fmt.Errorf("%w（HTTP %d）", errRevokedURLMoved, resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("下載領事事務局名單失敗（HTTP %d）", resp.StatusCode)
+	}
+	if ct := strings.ToLower(resp.Header.Get("Content-Type")); strings.HasPrefix(ct, "text/html") {
+		return nil, fmt.Errorf("%w（回應為 HTML：%s）", errRevokedURLMoved, ct)
+	}
+	snap, err := parseRevokedTar(resp.Body, now, r.minCount)
+	if err != nil {
+		if errors.Is(err, tar.ErrHeader) {
+			return nil, fmt.Errorf("%w：%v", errRevokedURLMoved, err)
+		}
+		return nil, err
+	}
+	return snap, nil
+}
+
+func (r *revokedStore) discoverURL(ctx context.Context) (string, error) {
+	if !isAllowedMetaURL(r.metaURL, r.metaURL) {
+		return "", fmt.Errorf("不允許的中繼資料網址：%s", r.metaURL)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.metaURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "taishe-api")
+	resp, err := r.metaClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("政府資料開放平臺回應 HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRevokedMetaBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if len(body) > maxRevokedMetaBytes {
+		return "", errors.New("政府資料開放平臺回應超過大小上限")
+	}
+	var meta struct {
+		Success bool `json:"success"`
+		Result  struct {
+			Distribution []struct {
+				Format string `json:"resourceFormat"`
+				URL    string `json:"resourceDownloadUrl"`
+			} `json:"distribution"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &meta); err != nil {
+		return "", fmt.Errorf("解析政府資料開放平臺 JSON 失敗：%w", err)
+	}
+	if !meta.Success {
+		return "", errors.New("政府資料開放平臺回報查詢失敗")
+	}
+	var fallback string
+	for _, d := range meta.Result.Distribution {
+		u := strings.TrimSpace(d.URL)
+		if !isAllowedRevokedURL(u, r.primaryURL) {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(d.Format), "TAR") {
+			return u, nil
+		}
+		if fallback == "" {
+			fallback = u
+		}
+	}
+	if fallback == "" {
+		return "", errors.New("找不到符合領事事務局網域的下載網址")
+	}
+	return fallback, nil
+}
+
+func parseRevokedTar(r io.Reader, now time.Time, minCount int) (*revokedSnapshot, error) {
+	tarLimit := &io.LimitedReader{R: r, N: maxRevokedTarBytes + 1}
+	tr := tar.NewReader(tarLimit)
+	var (
+		hasXML     bool
+		hasSum     bool
+		gotSum     []byte
+		wantSum    []byte
+		updateDate string
+		entries    [][9]byte
+	)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("讀取 tar 檔頭失敗：%w", err)
+		}
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+			continue
+		}
+		base := path.Base(strings.ReplaceAll(hdr.Name, "\\", "/"))
+		switch base {
+		case "revoke_passno.xml":
+			if hasXML {
+				return nil, errors.New("tar 內出現重複的 revoke_passno.xml")
+			}
+			if hdr.Size > maxRevokedXMLBytes {
+				return nil, fmt.Errorf("revoke_passno.xml 大小 %d 超過上限", hdr.Size)
+			}
+			hasXML = true
+			h := sha256.New()
+			xmlLimit := &io.LimitedReader{R: io.TeeReader(tr, h), N: maxRevokedXMLBytes + 1}
+			dec := xml.NewDecoder(xmlLimit)
+			// 領事事務局 XML 宣告 ANSI_X3.4-1968（即 US-ASCII），Go 標準庫預設只認 UTF-8
+			dec.CharsetReader = func(charset string, input io.Reader) (io.Reader, error) {
+				switch strings.ToLower(strings.TrimSpace(charset)) {
+				case "ansi_x3.4-1968", "us-ascii", "ascii", "utf-8", "utf8":
+					return input, nil
+				default:
+					return nil, fmt.Errorf("不支援的 XML 編碼：%s", charset)
+				}
+			}
+			initCap := min(max(minCount, 0), 1_000_000)
+			entries = make([][9]byte, 0, initCap)
+			seenRoot := false
+			for {
+				tok, terr := dec.Token()
+				if errors.Is(terr, io.EOF) {
+					break
+				}
+				if terr != nil {
+					return nil, fmt.Errorf("解析 revoke_passno.xml 失敗：%w", terr)
+				}
+				se, ok := tok.(xml.StartElement)
+				if !ok {
+					continue
+				}
+				switch se.Name.Local {
+				case "RevokePassnoList":
+					if seenRoot {
+						return nil, errors.New("revoke_passno.xml 出現重複根節點")
+					}
+					seenRoot = true
+					for _, attr := range se.Attr {
+						if attr.Name.Local == "update_date" {
+							d, derr := parseRevokedDate(attr.Value, now)
+							if derr != nil {
+								return nil, derr
+							}
+							updateDate = d
+						}
+					}
+				case "revoke":
+					if !seenRoot {
+						return nil, errors.New("revoke_passno.xml 缺少根節點 RevokePassnoList")
+					}
+					var raw string
+					for _, attr := range se.Attr {
+						if attr.Name.Local == "passno" {
+							raw = attr.Value
+							break
+						}
+					}
+					key, ok := packPassportNumber(raw)
+					if !ok {
+						return nil, fmt.Errorf("revoke_passno.xml 含無效護照號碼：%q", raw)
+					}
+					if len(entries) >= maxRevokedPassports {
+						return nil, fmt.Errorf("已註銷護照筆數超過上限 %d", maxRevokedPassports)
+					}
+					entries = append(entries, key)
+				}
+			}
+			if _, err := io.Copy(io.Discard, xmlLimit); err != nil {
+				return nil, err
+			}
+			if xmlLimit.N == 0 {
+				return nil, errors.New("revoke_passno.xml 超過大小上限")
+			}
+			gotSum = h.Sum(nil)
+		case "sha256sum.txt":
+			if hasSum {
+				return nil, errors.New("tar 內出現重複的 sha256sum.txt")
+			}
+			if hdr.Size > maxRevokedSumBytes {
+				return nil, errors.New("sha256sum.txt 超過大小上限")
+			}
+			hasSum = true
+			raw, err := io.ReadAll(io.LimitReader(tr, maxRevokedSumBytes+1))
+			if err != nil {
+				return nil, err
+			}
+			if len(raw) > maxRevokedSumBytes {
+				return nil, errors.New("sha256sum.txt 超過大小上限")
+			}
+			for _, line := range strings.Split(string(raw), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) < 2 {
+					continue
+				}
+				name := path.Base(strings.TrimPrefix(fields[1], "*"))
+				if name == "revoke_passno.xml" {
+					sum, derr := hex.DecodeString(fields[0])
+					if derr != nil || len(sum) != sha256.Size {
+						return nil, errors.New("sha256sum.txt 內的雜湊格式不對")
+					}
+					wantSum = sum
+					break
+				}
+			}
+		}
+	}
+	if tarLimit.N == 0 {
+		return nil, errors.New("tar 檔案超過大小上限")
+	}
+	if !hasXML {
+		return nil, errors.New("tar 內缺少 revoke_passno.xml")
+	}
+	if !hasSum || len(wantSum) != sha256.Size {
+		return nil, errors.New("tar 內缺少有效的 sha256sum.txt")
+	}
+	if subtle.ConstantTimeCompare(gotSum, wantSum) != 1 {
+		return nil, errors.New("revoke_passno.xml 的 SHA-256 與 sha256sum.txt 不符")
+	}
+	if updateDate == "" {
+		return nil, errors.New("revoke_passno.xml 缺少 update_date")
+	}
+	slices.SortFunc(entries, func(a, b [9]byte) int { return bytes.Compare(a[:], b[:]) })
+	entries = slices.Compact(entries)
+	if len(entries) < minCount {
+		return nil, fmt.Errorf("已註銷護照筆數 %d 低於下限 %d", len(entries), minCount)
+	}
+	if len(entries) > maxRevokedPassports {
+		return nil, fmt.Errorf("已註銷護照筆數 %d 超過上限 %d", len(entries), maxRevokedPassports)
+	}
+	return &revokedSnapshot{
+		updateDate: updateDate,
+		fetchedAt:  now.UTC(),
+		entries:    entries,
+	}, nil
+}
+
+func saveRevokedCache(cachePath string, snap *revokedSnapshot) error {
+	if len(snap.updateDate) != 10 {
+		return fmt.Errorf("無效的更新日期：%q", snap.updateDate)
+	}
+	dir := filepath.Dir(cachePath)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".revoked-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0600); err != nil {
+		return err
+	}
+	bw := bufio.NewWriterSize(tmp, 64<<10)
+	h := sha256.New()
+	mw := io.MultiWriter(bw, h)
+	var header [revokedHeaderLen]byte
+	copy(header[0:8], revokedCacheMagic)
+	copy(header[8:18], snap.updateDate)
+	binary.BigEndian.PutUint64(header[18:26], uint64(snap.fetchedAt.UTC().Unix()))
+	binary.BigEndian.PutUint32(header[26:30], uint32(len(snap.entries)))
+	if _, err := mw.Write(header[:]); err != nil {
+		return err
+	}
+	for i := range snap.entries {
+		if _, err := mw.Write(snap.entries[i][:]); err != nil {
+			return err
+		}
+	}
+	if _, err := bw.Write(h.Sum(nil)); err != nil {
+		return err
+	}
+	if err := bw.Flush(); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, cachePath); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}
+
+func loadRevokedCache(cachePath string, minCount int) (*revokedSnapshot, error) {
+	info, err := os.Stat(cachePath)
+	if err != nil {
+		return nil, err
+	}
+	maxBytes := int64(revokedHeaderLen) + int64(maxRevokedPassports)*9 + sha256.Size
+	if info.Size() < revokedHeaderLen+sha256.Size || info.Size() > maxBytes {
+		return nil, fmt.Errorf("快取檔大小異常（%d bytes）", info.Size())
+	}
+	raw, err := os.ReadFile(cachePath)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) < revokedHeaderLen+sha256.Size || string(raw[:8]) != revokedCacheMagic {
+		return nil, errors.New("快取檔格式標頭不符")
+	}
+	body, tail := raw[:len(raw)-sha256.Size], raw[len(raw)-sha256.Size:]
+	sum := sha256.Sum256(body)
+	if subtle.ConstantTimeCompare(sum[:], tail) != 1 {
+		return nil, errors.New("快取檔 SHA-256 校驗失敗")
+	}
+	updateDate := string(body[8:18])
+	if _, err := time.Parse("2006-01-02", updateDate); err != nil {
+		return nil, fmt.Errorf("快取檔日期無效：%q", updateDate)
+	}
+	fetchedAt := time.Unix(int64(binary.BigEndian.Uint64(body[18:26])), 0).UTC()
+	count := int(binary.BigEndian.Uint32(body[26:30]))
+	if count < minCount || count > maxRevokedPassports {
+		return nil, fmt.Errorf("快取檔筆數 %d 超出合理範圍", count)
+	}
+	payload := body[revokedHeaderLen:]
+	if len(payload) != count*9 {
+		return nil, errors.New("快取檔長度與筆數不符")
+	}
+	entries := make([][9]byte, count)
+	for i := range count {
+		copy(entries[i][:], payload[i*9:(i+1)*9])
+		if i > 0 && bytes.Compare(entries[i-1][:], entries[i][:]) >= 0 {
+			return nil, errors.New("快取檔內容未嚴格排序")
+		}
+	}
+	return &revokedSnapshot{
+		updateDate: updateDate,
+		fetchedAt:  fetchedAt,
+		entries:    entries,
+	}, nil
+}
+
+func packPassportNumber(raw string) ([9]byte, bool) {
+	var out [9]byte
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	if !docRe.MatchString(s) {
+		return out, false
+	}
+	copy(out[:], s)
+	return out, true
+}
+
+func parseRevokedDate(raw string, now time.Time) (string, error) {
+	s := strings.TrimSpace(raw)
+	loc := time.FixedZone("Asia/Taipei", 8*60*60)
+	var parsed time.Time
+	var err error
+	for _, layout := range []string{"01/02/2006", "1/2/2006", "2006-01-02", "2006/01/02"} {
+		parsed, err = time.ParseInLocation(layout, s, loc)
+		if err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return "", fmt.Errorf("無法解析 update_date：%q", raw)
+	}
+	if parsed.Year() < 2020 {
+		return "", fmt.Errorf("update_date 過早：%s", parsed.Format("2006-01-02"))
+	}
+	// 拒絕過遠的未來日期，防止異常日期經由防回滾機制卡死後續所有更新
+	nowTP := now.In(loc)
+	limit := time.Date(nowTP.Year(), nowTP.Month(), nowTP.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, 2)
+	if parsed.After(limit) {
+		return "", fmt.Errorf("update_date 落在未來：%s", parsed.Format("2006-01-02"))
+	}
+	return parsed.Format("2006-01-02"), nil
+}
+
+func revokedDateAgeDays(now time.Time, updateDate string) int {
+	loc := time.FixedZone("Asia/Taipei", 8*60*60)
+	d, err := time.ParseInLocation("2006-01-02", updateDate, loc)
+	if err != nil {
+		return 0
+	}
+	nowTP := now.In(loc)
+	today := time.Date(nowTP.Year(), nowTP.Month(), nowTP.Day(), 0, 0, 0, 0, loc)
+	if !today.After(d) {
+		return 0
+	}
+	return int(today.Sub(d) / (24 * time.Hour))
+}
+
+func shouldSyncRevokedNow(now time.Time, snap *revokedSnapshot) bool {
+	if snap == nil {
+		return true
+	}
+	loc := time.FixedZone("Asia/Taipei", 8*60*60)
+	nowTP := now.In(loc)
+	todayTP := nowTP.Format("2006-01-02")
+	if snap.updateDate >= todayTP {
+		return false
+	}
+	today1015 := time.Date(nowTP.Year(), nowTP.Month(), nowTP.Day(), 10, 15, 0, 0, loc)
+	return !nowTP.Before(today1015) && now.Sub(snap.fetchedAt) >= time.Hour
+}
+
+func nextRevokedSyncDelay(now time.Time, snap *revokedSnapshot, consecutiveFails int) time.Duration {
+	if snap == nil {
+		switch consecutiveFails {
+		case 0, 1:
+			return time.Minute
+		case 2:
+			return 5 * time.Minute
+		case 3:
+			return 15 * time.Minute
+		default:
+			return time.Hour
+		}
+	}
+	if consecutiveFails > 0 {
+		switch consecutiveFails {
+		case 1:
+			return 15 * time.Minute
+		case 2:
+			return time.Hour
+		default:
+			return 6 * time.Hour
+		}
+	}
+	loc := time.FixedZone("Asia/Taipei", 8*60*60)
+	nowTP := now.In(loc)
+	todayTP := nowTP.Format("2006-01-02")
+	today1015 := time.Date(nowTP.Year(), nowTP.Month(), nowTP.Day(), 10, 15, 0, 0, loc)
+	today1815 := time.Date(nowTP.Year(), nowTP.Month(), nowTP.Day(), 18, 15, 0, 0, loc)
+	tomorrow1015 := today1015.AddDate(0, 0, 1)
+	if snap.updateDate >= todayTP {
+		return max(tomorrow1015.Sub(nowTP), time.Hour)
+	}
+	if nowTP.Before(today1015) {
+		return max(today1015.Sub(nowTP), time.Minute)
+	}
+	if nowTP.Before(today1815) {
+		return time.Hour
+	}
+	return max(tomorrow1015.Sub(nowTP), time.Hour)
+}
+
+func isAllowedRevokedURL(candidate, primary string) bool {
+	cu, err := url.Parse(strings.TrimSpace(candidate))
+	if err != nil || cu.Host == "" || cu.User != nil {
+		return false
+	}
+	pu, err := url.Parse(strings.TrimSpace(primary))
+	if err != nil || pu.Host == "" {
+		return false
+	}
+	if pu.Scheme == "https" {
+		if cu.Scheme != "https" {
+			return false
+		}
+		host := strings.ToLower(cu.Hostname())
+		primaryHost := strings.ToLower(pu.Hostname())
+		return host == primaryHost || strings.HasSuffix(host, "."+primaryHost) || host == "boca.gov.tw" || strings.HasSuffix(host, ".boca.gov.tw")
+	}
+	return cu.Scheme == pu.Scheme && cu.Host == pu.Host
+}
+
+func isAllowedMetaURL(candidate, base string) bool {
+	cu, err := url.Parse(strings.TrimSpace(candidate))
+	if err != nil || cu.Host == "" || cu.User != nil {
+		return false
+	}
+	bu, err := url.Parse(strings.TrimSpace(base))
+	if err != nil || bu.Host == "" {
+		return false
+	}
+	if bu.Scheme == "https" {
+		if cu.Scheme != "https" {
+			return false
+		}
+		host := strings.ToLower(cu.Hostname())
+		baseHost := strings.ToLower(bu.Hostname())
+		return host == baseHost || strings.HasSuffix(host, "."+baseHost)
+	}
+	return cu.Scheme == bu.Scheme && cu.Host == bu.Host
 }
 
 const sessionLifetime = 90 * 24 * time.Hour
@@ -2845,6 +4014,7 @@ func (s *server) blockList(w http.ResponseWriter, r *http.Request, user int64) {
 	writeJSON(w, http.StatusOK, list)
 }
 
+// 單向封鎖刻意不禁止對方在公開討論串發言，防止封鎖淪為消音異議或揭弊者
 func (s *server) blockUser(w http.ResponseWriter, r *http.Request, user int64) {
 	target, _ := strconv.ParseInt(r.PathValue("user"), 10, 64)
 	var n int
@@ -3404,8 +4574,8 @@ func (s *server) forumPost(w http.ResponseWriter, r *http.Request, viewer int64)
 		writeError(w, http.StatusNotFound, "找不到這篇貼文。")
 		return
 	}
-	// 未登入訪客不可靠循序整數 ID 掃描已刪除或下架的孤兒空殼，須經分享短碼讀取
-	if byInt && viewer == 0 && p.State != "active" && p.Replies == 0 {
+	// 未登入訪客不可靠循序整數 ID 掃描已刪除或停權的孤兒空殼，須經分享短碼讀取；已下架或暫時隱藏的處置空殼不含作者資訊，允許開啟顯示透明紀錄
+	if byInt && viewer == 0 && p.State != "active" && p.State != "removed" && p.State != "hidden" && p.Replies == 0 {
 		writeError(w, http.StatusNotFound, "找不到這篇貼文。")
 		return
 	}
@@ -3498,9 +4668,9 @@ func (s *server) forumReplies(w http.ResponseWriter, r *http.Request, viewer int
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if viewer == 0 {
 		var replies int
-		var active bool
-		if err := s.db.QueryRow(`SELECT p.replies, `+forumActive+` FROM forum_posts p LEFT JOIN users u ON u.id = p.author_id WHERE p.id = ?`, id).
-			Scan(&replies, &active); err != nil || (!active && replies == 0) {
+		var viewable bool
+		if err := s.db.QueryRow(`SELECT p.replies, (`+forumActive+` OR p.removed_at IS NOT NULL OR p.hidden_at IS NOT NULL) FROM forum_posts p LEFT JOIN users u ON u.id = p.author_id WHERE p.id = ?`, id).
+			Scan(&replies, &viewable); err != nil || (!viewable && replies == 0) {
 			writeError(w, http.StatusNotFound, "找不到這篇貼文。")
 			return
 		}
@@ -3740,6 +4910,44 @@ func (s *server) forumWrite(w http.ResponseWriter, r *http.Request, user int64) 
 	var id int64
 	if err == nil {
 		defer tx.Rollback()
+		if isReply {
+			var pAuthor sql.NullInt64
+			var pDel, pRem, pHid, pSusp, rRem, rHid sql.NullString
+			var pRemRule, rRemRule string
+			qerr := tx.QueryRow(`SELECT p.author_id, p.deleted_at, p.removed_at, p.hidden_at, p.removed_rule, u.suspended_at, rp.removed_at, rp.hidden_at, COALESCE(rp.removed_rule, '')
+				FROM forum_posts p LEFT JOIN users u ON u.id = p.author_id LEFT JOIN forum_posts rp ON rp.id = p.root_id
+				WHERE p.id = ?`, *parent).Scan(&pAuthor, &pDel, &pRem, &pHid, &pRemRule, &pSusp, &rRem, &rHid, &rRemRule)
+			if qerr != nil {
+				writeError(w, http.StatusNotFound, "找不到要回覆的內容。")
+				return
+			}
+			if pRem.Valid || rRem.Valid {
+				if (pRem.Valid && pRemRule == "發錯主題版") || (rRem.Valid && rRemRule == "發錯主題版") {
+					writeError(w, http.StatusForbidden, "此貼文因發錯主題版已移除，這串討論已鎖定，無法新增留言。")
+				} else {
+					writeError(w, http.StatusForbidden, "此內容因違反社群規範已移除並鎖定，無法新增留言。")
+				}
+				return
+			}
+			if pHid.Valid || rHid.Valid {
+				writeError(w, http.StatusForbidden, "此內容目前暫時隱藏審核中，暫時無法新增留言。")
+				return
+			}
+			if pDel.Valid || !pAuthor.Valid || pSusp.Valid {
+				writeError(w, http.StatusForbidden, "這則內容已刪除或隱藏，無法直接回覆。")
+				return
+			}
+		} else if s.caps.postGap > 0 {
+			var lastAt string
+			if tx.QueryRow(`SELECT created_at FROM forum_posts WHERE author_id = ? AND parent_id IS NULL ORDER BY id DESC LIMIT 1`, user).Scan(&lastAt) == nil {
+				if t, perr := time.Parse(time.RFC3339, lastAt); perr == nil && time.Since(t) < s.caps.postGap {
+					s.postBoardHr.refund(fmt.Sprintf("user:%d:%d", user, board))
+					s.postDaily.refund(fmt.Sprint("user:", user))
+					writeError(w, http.StatusTooManyRequests, "兩篇貼文需間隔 60 秒，請稍後再試。")
+					return
+				}
+			}
+		}
 		var res sql.Result
 		for range 5 {
 			res, err = tx.Exec(`INSERT INTO forum_posts (code, author_id, parent_id, root_id, board_id, title, text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -4048,7 +5256,7 @@ func (s *server) forumDelete(w http.ResponseWriter, r *http.Request, user int64)
 		err = qerr
 		var res sql.Result
 		if err == nil {
-			res, err = tx.Exec(`UPDATE forum_posts SET author_id = NULL, title = '', text = '', deleted_at = ?, edited_at = NULL WHERE id = ? AND author_id = ? AND deleted_at IS NULL AND removed_at IS NULL`, at, id, user)
+			res, err = tx.Exec(`UPDATE forum_posts SET author_id = NULL, title = '', text = '', deleted_at = ?, hidden_at = NULL, edited_at = NULL WHERE id = ? AND author_id = ? AND deleted_at IS NULL AND removed_at IS NULL`, at, id, user)
 		}
 		if err == nil {
 			n, _ = res.RowsAffected()
@@ -4109,33 +5317,33 @@ func (s *server) forumLike(w http.ResponseWriter, r *http.Request, user int64) {
 	liked := r.Method == http.MethodPut
 	var authorID, rootID int64
 	var title, text string
-	var lastMilestone int
-	var active, locked bool
-	err := s.db.QueryRow(`SELECT COALESCE(p.author_id, 0), p.root_id, p.title, p.text, p.last_like_milestone, `+forumActive+`,
-		(p.removed_at IS NOT NULL OR p.hidden_at IS NOT NULL OR (p.root_id != 0 AND (rp.removed_at IS NOT NULL OR rp.hidden_at IS NOT NULL)))
-		FROM forum_posts p LEFT JOIN users u ON u.id = p.author_id LEFT JOIN forum_posts rp ON rp.id = p.root_id WHERE p.id = ?`, id).
-		Scan(&authorID, &rootID, &title, &text, &lastMilestone, &active, &locked)
-	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "找不到這篇貼文。")
-		return
-	}
-	if err != nil {
-		log.Printf("forum like lookup: %v", err)
-		writeError(w, http.StatusInternalServerError, "無法更新愛心，請稍後再試。")
-		return
-	}
-	if locked {
-		writeError(w, http.StatusForbidden, "這串討論已鎖定，無法更新愛心。")
-		return
-	}
-	if !active && liked {
-		writeError(w, http.StatusForbidden, "已刪除或已移除的內容無法按愛心。")
-		return
-	}
-	tx, err := s.db.Begin()
+	var lastMilestone, likes int
 	var changed int64
+	tx, err := s.db.Begin()
 	if err == nil {
 		defer tx.Rollback()
+		var active, locked bool
+		qerr := tx.QueryRow(`SELECT COALESCE(p.author_id, 0), p.root_id, p.title, p.text, p.last_like_milestone, `+forumActive+`,
+			(p.removed_at IS NOT NULL OR p.hidden_at IS NOT NULL OR (p.root_id != 0 AND (rp.removed_at IS NOT NULL OR rp.hidden_at IS NOT NULL)))
+			FROM forum_posts p LEFT JOIN users u ON u.id = p.author_id LEFT JOIN forum_posts rp ON rp.id = p.root_id WHERE p.id = ?`, id).
+			Scan(&authorID, &rootID, &title, &text, &lastMilestone, &active, &locked)
+		if errors.Is(qerr, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "找不到這篇貼文。")
+			return
+		}
+		if qerr != nil {
+			log.Printf("forum like lookup: %v", qerr)
+			writeError(w, http.StatusInternalServerError, "無法更新愛心，請稍後再試。")
+			return
+		}
+		if locked {
+			writeError(w, http.StatusForbidden, "這串討論已鎖定，無法更新愛心。")
+			return
+		}
+		if !active && liked {
+			writeError(w, http.StatusForbidden, "已刪除或已移除的內容無法按愛心。")
+			return
+		}
 		var res sql.Result
 		step := 1
 		if liked {
@@ -4147,16 +5355,15 @@ func (s *server) forumLike(w http.ResponseWriter, r *http.Request, user int64) {
 		if err == nil {
 			changed, _ = res.RowsAffected()
 			if changed == 1 {
-				_, err = tx.Exec(`UPDATE forum_posts SET likes = likes + ? WHERE id = ?`, step, id)
+				_, err = tx.Exec(`UPDATE forum_posts SET likes = max(0, likes + ?) WHERE id = ?`, step, id)
 			}
+		}
+		if err == nil {
+			err = tx.QueryRow(`SELECT likes FROM forum_posts WHERE id = ?`, id).Scan(&likes)
 		}
 		if err == nil {
 			err = tx.Commit()
 		}
-	}
-	var likes int
-	if err == nil {
-		err = s.db.QueryRow(`SELECT likes FROM forum_posts WHERE id = ?`, id).Scan(&likes)
 	}
 	if err != nil {
 		log.Printf("forum like: %v", err)
@@ -4318,11 +5525,15 @@ func (s *server) notifyReply(recipientID, actorID int64, actorHandle string, rep
 	var existingBody string
 	if err := s.db.QueryRow(`SELECT id, body FROM notifications WHERE user_id = ? AND kind = 'reply' AND post_id = ? AND read_at IS NULL AND created_at >= ? ORDER BY id DESC LIMIT 1`,
 		recipientID, parentID, tenMinAgo).Scan(&existingID, &existingBody); err == nil {
-		body := "@" + actorHandle + " 等人回覆了你：" + preview
 		if strings.HasPrefix(existingBody, "@"+actorHandle+" 回覆了你：") || strings.HasPrefix(existingBody, "@"+actorHandle+" 連續回覆了你：") {
-			body = "@" + actorHandle + " 連續回覆了你：" + preview
+			// 同作者連發時保留原 source_post_id，刪最新一則不抹通知，帳號遭停權時也能整批清掉
+			body := "@" + actorHandle + " 連續回覆了你：" + preview
+			_, _ = s.db.Exec(`UPDATE notifications SET body = ? WHERE id = ?`, body, existingID)
+		} else {
+			// 多位作者合併時清空 source_post_id，避免其中一人刪留言抹掉其他人的未讀通知
+			body := "@" + actorHandle + " 等人回覆了你：" + preview
+			_, _ = s.db.Exec(`UPDATE notifications SET body = ?, source_post_id = NULL WHERE id = ?`, body, existingID)
 		}
-		_, _ = s.db.Exec(`UPDATE notifications SET body = ?, source_post_id = ? WHERE id = ?`, body, replyID, existingID)
 		return
 	}
 	body := "@" + actorHandle + " 回覆了你：" + preview
@@ -4519,9 +5730,22 @@ func (s *server) report(w http.ResponseWriter, r *http.Request, user int64) {
 	at := now()
 	if err == nil {
 		defer tx.Rollback()
+		var todayTx, dupTx int
+		if err = tx.QueryRow(`SELECT count(*) FROM reports WHERE reporter_id = ? AND created_at > ?`, user, since).Scan(&todayTx); err == nil && todayTx >= s.caps.reportsPerDay {
+			writeError(w, http.StatusTooManyRequests, "今天檢舉太多次了，請明天再試。")
+			return
+		}
+		if err == nil {
+			if err = tx.QueryRow(`SELECT count(*) FROM reports WHERE reporter_id = ? AND kind = ? AND target_id = ? AND resolved_at IS NULL`, user, in.Kind, in.ID).Scan(&dupTx); err == nil && dupTx > 0 {
+				writeError(w, http.StatusConflict, "你已經檢舉過這則內容，我們正在審核中。")
+				return
+			}
+		}
 		var res sql.Result
-		res, err = tx.Exec(`INSERT INTO reports (reporter_id, kind, target_id, author_id, reason, note, snapshot, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			user, in.Kind, in.ID, author, in.Reason, note, strings.TrimSpace(snapshotText), at)
+		if err == nil {
+			res, err = tx.Exec(`INSERT INTO reports (reporter_id, kind, target_id, author_id, reason, note, snapshot, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				user, in.Kind, in.ID, author, in.Reason, note, strings.TrimSpace(snapshotText), at)
+		}
 		if err == nil {
 			rid, _ = res.LastInsertId()
 		}
@@ -4582,7 +5806,7 @@ func (s *server) report(w http.ResponseWriter, r *http.Request, user int64) {
 }
 
 func (s *server) myAppeals(w http.ResponseWriter, r *http.Request, user int64) {
-	rows, err := s.db.Query(`SELECT ml.id, ml.case_code, ml.rule, ml.action, ml.summary, ml.created_at,
+	rows, err := s.db.Query(`SELECT ml.id, ml.case_code, ml.target_kind, ml.rule, ml.action, ml.basis, ml.summary, ml.created_at, COALESCE(ml.appeal_status, ''), ml.resolution,
 		COALESCE(a.id, 0), COALESCE(a.reason, ''), COALESCE(a.status, ''), COALESCE(a.decision, ''), COALESCE(a.created_at, ''), COALESCE(a.decided_at, '')
 		FROM moderation_logs ml LEFT JOIN appeals a ON a.log_id = ml.id
 		WHERE ml.target_user_id = ? ORDER BY ml.id DESC LIMIT 50`, user)
@@ -4595,10 +5819,14 @@ func (s *server) myAppeals(w http.ResponseWriter, r *http.Request, user int64) {
 	type item struct {
 		LogID          int64       `json:"log_id"`
 		CaseCode       string      `json:"case_code"`
+		TargetKind     string      `json:"target_kind,omitempty"`
 		Rule           string      `json:"rule"`
 		Action         string      `json:"action"`
+		Basis          string      `json:"basis,omitempty"`
 		Summary        string      `json:"summary"`
 		CreatedAt      string      `json:"created_at"`
+		AppealStatus   string      `json:"appeal_status,omitempty"`
+		Resolution     string      `json:"resolution,omitempty"`
 		AppealDeadline string      `json:"appeal_deadline"`
 		CanAppeal      bool        `json:"can_appeal"`
 		Appeal         *appealInfo `json:"appeal,omitempty"`
@@ -4607,7 +5835,7 @@ func (s *server) myAppeals(w http.ResponseWriter, r *http.Request, user int64) {
 	for rows.Next() {
 		var it item
 		var ap appealInfo
-		if rows.Scan(&it.LogID, &it.CaseCode, &it.Rule, &it.Action, &it.Summary, &it.CreatedAt,
+		if rows.Scan(&it.LogID, &it.CaseCode, &it.TargetKind, &it.Rule, &it.Action, &it.Basis, &it.Summary, &it.CreatedAt, &it.AppealStatus, &it.Resolution,
 			&ap.ID, &ap.Reason, &ap.Status, &ap.Decision, &ap.CreatedAt, &ap.DecidedAt) == nil {
 			deadline := time.Now().UTC()
 			if t, perr := time.Parse(time.RFC3339, it.CreatedAt); perr == nil {
@@ -4617,7 +5845,7 @@ func (s *server) myAppeals(w http.ResponseWriter, r *http.Request, user int64) {
 			if ap.ID > 0 {
 				ap.LogID = it.LogID
 				it.Appeal = &ap
-			} else {
+			} else if it.AppealStatus == "" {
 				it.CanAppeal = time.Now().UTC().Before(deadline)
 			}
 			list = append(list, it)
@@ -4671,10 +5899,18 @@ func (s *server) submitAppeal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var targetUser int64
-	var logCreated string
-	err := s.db.QueryRow(`SELECT COALESCE(target_user_id, 0), created_at FROM moderation_logs WHERE id = ?`, in.LogID).Scan(&targetUser, &logCreated)
+	var logCreated, mlStatus string
+	err := s.db.QueryRow(`SELECT COALESCE(target_user_id, 0), created_at, COALESCE(appeal_status, '') FROM moderation_logs WHERE id = ?`, in.LogID).Scan(&targetUser, &logCreated, &mlStatus)
 	if err != nil || targetUser != user {
 		writeError(w, http.StatusNotFound, "找不到這筆處置紀錄。")
+		return
+	}
+	if mlStatus == "overturned" || mlStatus == "revoked" {
+		writeError(w, http.StatusConflict, "這筆處置已撤銷，無須再提出申訴。")
+		return
+	}
+	if mlStatus != "" {
+		writeError(w, http.StatusConflict, "這筆處置已經提出過申訴，每筆處置限申訴一次。")
 		return
 	}
 	if t, perr := time.Parse(time.RFC3339, logCreated); perr == nil && time.Since(t) > s.caps.appealWindow {
@@ -4686,11 +5922,22 @@ func (s *server) submitAppeal(w http.ResponseWriter, r *http.Request) {
 	var ap appealInfo
 	if err == nil {
 		defer tx.Rollback()
+		var curStatus string
+		if err = tx.QueryRow(`SELECT COALESCE(appeal_status, '') FROM moderation_logs WHERE id = ?`, in.LogID).Scan(&curStatus); err == nil && curStatus != "" {
+			if curStatus == "overturned" || curStatus == "revoked" {
+				writeError(w, http.StatusConflict, "這筆處置已撤銷，無須再提出申訴。")
+			} else {
+				writeError(w, http.StatusConflict, "這筆處置已經提出過申訴，每筆處置限申訴一次。")
+			}
+			return
+		}
 		var res sql.Result
-		res, err = tx.Exec(`INSERT INTO appeals (log_id, user_id, reason, status, created_at) VALUES (?, ?, ?, 'pending', ?)`, in.LogID, user, reason, at)
+		if err == nil {
+			res, err = tx.Exec(`INSERT INTO appeals (log_id, user_id, reason, status, created_at) VALUES (?, ?, ?, 'pending', ?)`, in.LogID, user, reason, at)
+		}
 		if err == nil {
 			ap.ID, _ = res.LastInsertId()
-			_, err = tx.Exec(`UPDATE moderation_logs SET appeal_status = 'pending' WHERE id = ?`, in.LogID)
+			_, err = tx.Exec(`UPDATE moderation_logs SET appeal_status = 'pending' WHERE id = ? AND COALESCE(appeal_status, '') = ''`, in.LogID)
 		}
 		if err == nil {
 			err = tx.Commit()
@@ -5141,7 +6388,7 @@ func isAnimatedPNG(b []byte) bool {
 	return false
 }
 
-// 剝除 JPEG EXIF／GPS／XMP／註解區段，結構異常時直接拒收，防夾帶未剝除中繼資料
+// 剝除 JPEG EXIF／GPS／XMP／MPF／註解區段與 EOI 尾端夾帶資料（含漸進式多掃描之間），結構異常時直接拒收
 func stripJPEGMetadata(b []byte) ([]byte, bool) {
 	if len(b) < 4 || b[0] != 0xff || b[1] != 0xd8 {
 		return nil, false
@@ -5152,32 +6399,74 @@ func stripJPEGMetadata(b []byte) ([]byte, bool) {
 		if b[i] != 0xff {
 			return nil, false
 		}
-		for i+1 < len(b) && b[i+1] == 0xff {
+		for i < len(b) && b[i] == 0xff {
 			i++
 		}
-		if i+1 >= len(b) {
+		if i >= len(b) {
 			return nil, false
 		}
-		m := b[i+1]
-		if m == 0xda || m == 0xd9 {
-			return append(out, b[i:]...), true
+		m := b[i]
+		i++
+		if m == 0xd9 {
+			return append(out, 0xff, 0xd9), true
+		}
+		if m == 0x00 || m == 0xd8 {
+			return nil, false
 		}
 		if (m >= 0xd0 && m <= 0xd7) || m == 0x01 {
 			out = append(out, 0xff, m)
-			i += 2
 			continue
 		}
-		if i+4 > len(b) {
+		if i+2 > len(b) {
 			return nil, false
 		}
-		segLen := int(b[i+2])<<8 | int(b[i+3])
-		if segLen < 2 || i+2+segLen > len(b) {
+		segLen := int(b[i])<<8 | int(b[i+1])
+		if segLen < 2 || i+segLen > len(b) {
 			return nil, false
 		}
-		if m != 0xe1 && (m < 0xe3 || m > 0xef) && m != 0xfe {
-			out = append(out, b[i:i+2+segLen]...)
+		seg := b[i : i+segLen]
+		i += segLen
+		if m == 0xda {
+			out = append(out, 0xff, m)
+			out = append(out, seg...)
+			scanStart := i
+			foundMarker := false
+			for i < len(b) {
+				if b[i] != 0xff {
+					i++
+					continue
+				}
+				ffPos := i
+				for i < len(b) && b[i] == 0xff {
+					i++
+				}
+				if i >= len(b) {
+					return nil, false
+				}
+				next := b[i]
+				if next == 0x00 || (next >= 0xd0 && next <= 0xd7) {
+					i++
+					continue
+				}
+				out = append(out, b[scanStart:ffPos]...)
+				i = ffPos
+				foundMarker = true
+				break
+			}
+			if !foundMarker {
+				return nil, false
+			}
+			continue
 		}
-		i += 2 + segLen
+		keep := m != 0xe1 && (m < 0xe3 || m > 0xef) && m != 0xfe
+		if m == 0xe2 {
+			// APP2 僅保留色彩設定檔（ICC_PROFILE），剝除 MPF 等夾帶副圖索引
+			keep = bytes.HasPrefix(seg[2:], []byte("ICC_PROFILE\x00"))
+		}
+		if keep {
+			out = append(out, 0xff, m)
+			out = append(out, seg...)
+		}
 	}
 	return nil, false
 }
@@ -5548,7 +6837,7 @@ var (
 	webList      = webPage("list.html")
 	webPost      = webPage("post.html")
 	webUser      = webPage("user.html")
-	webLog       = sitePage("log.html")
+	webCases     = sitePage("cases.html")
 	webOpen      = sitePage("open.html")
 	webSiteError = sitePage("site-error.html")
 	webError     = webPage("error.html")
@@ -5558,9 +6847,10 @@ const siteOrigin = "https://xn--kpr018f.tw"
 
 var webFuncs = template.FuncMap{
 	"row":            webRowOf,
-	"ago":            ago,
-	"actionLabel":    actionLabel,
-	"appealLabel":    appealLabel,
+	"ago":             ago,
+	"actionLabel":     actionLabel,
+	"targetKindLabel": targetKindLabel,
+	"appealLabel":     appealLabel,
 	"taipeiDate":     taipeiDate,
 	"taipeiDateTime": taipeiDateTime,
 	"linkify":        linkify,
@@ -5610,10 +6900,13 @@ type webLogEntry struct {
 	CaseCode     string
 	Date         string
 	Board        string
+	TargetKind   string
 	Rule         string
 	Action       string
+	Basis        string
 	Summary      string
 	AppealStatus string
+	Resolution   string
 }
 
 type webUserProfile struct {
@@ -5688,7 +6981,7 @@ func webRowOf(v webView, p forumPost) webRow {
 	return webRow{p, v.BoardNames[p.BoardID], v.BoardSlugs[p.BoardID], showCtx}
 }
 
-var webURLPattern = regexp.MustCompile(`https?://[^\s<>"'「」『』【】《》〈〉]+`)
+var webURLPattern = regexp.MustCompile(`https?://[^\s<>"'「」『』【】《》〈〉，。、；：！？（）［］｛｝…—～]+`)
 
 func linkifyMentions(b *strings.Builder, text string, allowed map[string]bool) {
 	if len(allowed) == 0 || !strings.Contains(text, "@") {
@@ -5820,7 +7113,7 @@ func internalLink(u *url.URL) (string, bool) {
 		}
 	case p == "/" && isIDN,
 		p == "/about", p == "/guide",
-		p == "/hot", p == "/log", p == "/open",
+		p == "/hot", p == "/cases", p == "/open",
 		p == "/verify", p == "/verify/details",
 		p == "/rules", p == "/terms", p == "/privacy", p == "/contact",
 		strings.HasPrefix(p, "/p/"), strings.HasPrefix(p, "/b/"), strings.HasPrefix(p, "/@"):
@@ -5912,14 +7205,33 @@ func actionLabel(code string) string {
 	}
 }
 
+func targetKindLabel(kind string) string {
+	switch kind {
+	case "post":
+		return "主貼文"
+	case "reply":
+		return "留言"
+	case "profile":
+		return "個人檔案"
+	case "handle":
+		return "@帳號"
+	case "account":
+		return "帳號"
+	default:
+		return ""
+	}
+}
+
 func appealLabel(status string) string {
 	switch status {
 	case "pending":
-		return "審核中"
+		return "申訴審核中"
 	case "upheld":
 		return "申訴駁回，維持原處置"
 	case "overturned":
 		return "申訴成立，已撤銷處置"
+	case "revoked":
+		return "台社主動複查，已撤銷處置"
 	default:
 		return "無申訴"
 	}
@@ -6170,9 +7482,9 @@ func (s *server) webPost(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, webPost, http.StatusOK, v)
 }
 
-func (s *server) webLog(w http.ResponseWriter, r *http.Request) {
+func (s *server) webCases(w http.ResponseWriter, r *http.Request) {
 	if !s.guestReads.allow("ip:"+clientIP(r), s.caps.guestReadsPerMin, time.Minute) {
-		s.renderSite(w, r, webSiteError, http.StatusTooManyRequests, webView{Title: "讀取太頻繁", Message: "讀取太頻繁，請稍後再試。", BasePath: "/log"})
+		s.renderSite(w, r, webSiteError, http.StatusTooManyRequests, webView{Title: "讀取太頻繁", Message: "讀取太頻繁，請稍後再試。", BasePath: "/cases"})
 		return
 	}
 	const pageSize = 100
@@ -6180,15 +7492,15 @@ func (s *server) webLog(w http.ResponseWriter, r *http.Request) {
 	v := webView{
 		Title:      "違規處置紀錄",
 		OGTitle:    "違規處置紀錄｜台社",
-		MetaDesc:   "全站所有違規處置一律去識別化公開，不揭露帳號名稱、檢舉人與違規原文，接受所有人查驗。",
-		BasePath:   "/log",
+		MetaDesc:   "公開處置紀錄是為了約束台社的執法權力、建立可預測的判例，而非公開羞辱個人。全站所有處置與申訴撤銷一律去識別化公開。",
+		BasePath:   "/cases",
 		CaseFilter: caseCode,
 	}
-	_ = s.db.QueryRow(`SELECT count(*), count(CASE WHEN appeal_status = 'overturned' THEN 1 END) FROM moderation_logs WHERE action NOT IN ('wrong_board', 'remove_notice', 'reset_handle')`).Scan(&v.LogTotal, &v.LogOverturn)
+	_ = s.db.QueryRow(`SELECT count(*), count(CASE WHEN appeal_status IN ('overturned', 'revoked') THEN 1 END) FROM moderation_logs WHERE action NOT IN ('wrong_board', 'remove_notice', 'reset_handle')`).Scan(&v.LogTotal, &v.LogOverturn)
 	var rows *sql.Rows
 	var err error
 	if caseCode != "" {
-		rows, err = s.db.Query(`SELECT id, case_code, created_at, board_name, rule, action, summary, appeal_status FROM moderation_logs WHERE UPPER(case_code) = UPPER(?)`, caseCode)
+		rows, err = s.db.Query(`SELECT id, case_code, created_at, board_name, target_kind, rule, action, basis, summary, appeal_status, resolution FROM moderation_logs WHERE UPPER(case_code) = UPPER(?)`, caseCode)
 	} else {
 		after := int64(math.MaxInt64)
 		if afterStr := r.URL.Query().Get("after"); afterStr != "" {
@@ -6196,11 +7508,11 @@ func (s *server) webLog(w http.ResponseWriter, r *http.Request) {
 				after = n
 			}
 		}
-		rows, err = s.db.Query(`SELECT id, case_code, created_at, board_name, rule, action, summary, appeal_status FROM moderation_logs WHERE id < ? ORDER BY id DESC LIMIT ?`, after, pageSize+1)
+		rows, err = s.db.Query(`SELECT id, case_code, created_at, board_name, target_kind, rule, action, basis, summary, appeal_status, resolution FROM moderation_logs WHERE id < ? ORDER BY id DESC LIMIT ?`, after, pageSize+1)
 	}
 	if err != nil {
-		log.Printf("web log: %v", err)
-		s.renderSite(w, r, webSiteError, http.StatusInternalServerError, webView{Title: "暫時無法讀取", Message: "無法讀取處置紀錄，請稍後再試。", BasePath: "/log"})
+		log.Printf("web cases: %v", err)
+		s.renderSite(w, r, webSiteError, http.StatusInternalServerError, webView{Title: "暫時無法讀取", Message: "無法讀取處置紀錄，請稍後再試。", BasePath: "/cases"})
 		return
 	}
 	defer rows.Close()
@@ -6208,7 +7520,7 @@ func (s *server) webLog(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var id int64
 		var e webLogEntry
-		if rows.Scan(&id, &e.CaseCode, &e.Date, &e.Board, &e.Rule, &e.Action, &e.Summary, &e.AppealStatus) == nil {
+		if rows.Scan(&id, &e.CaseCode, &e.Date, &e.Board, &e.TargetKind, &e.Rule, &e.Action, &e.Basis, &e.Summary, &e.AppealStatus, &e.Resolution) == nil {
 			ids = append(ids, id)
 			v.Logs = append(v.Logs, e)
 		}
@@ -6217,16 +7529,117 @@ func (s *server) webLog(w http.ResponseWriter, r *http.Request) {
 		v.Next = strconv.FormatInt(ids[pageSize-1], 10)
 		v.Logs = v.Logs[:pageSize]
 	}
-	s.renderSite(w, r, webLog, http.StatusOK, v)
+	s.renderSite(w, r, webCases, http.StatusOK, v)
 }
 
-type webOpenDay struct {
-	Date      string `json:"date"`
-	ShortDate string `json:"label"`
-	NewUsers  int    `json:"newUsers"`
-	CumUsers  int    `json:"cumUsers"`
-	Posts     int    `json:"posts"`
-	Replies   int    `json:"replies"`
+type webOpenPoint struct {
+	Label    string `json:"label"`
+	Tip      string `json:"tip"`
+	NewUsers int    `json:"newUsers"`
+	CumUsers int    `json:"cumUsers"`
+	Posts    int    `json:"posts"`
+	Replies  int    `json:"replies"`
+}
+
+type webOpenRange struct {
+	Granularity  string         `json:"granularity"`
+	UsersAdded   int            `json:"usersAdded"`
+	PostsAdded   int            `json:"postsAdded"`
+	RepliesAdded int            `json:"repliesAdded"`
+	Points       []webOpenPoint `json:"points"`
+}
+
+func buildOpenSeries(start, end time.Time, usersByDay, postsByDay, repliesByDay map[string]int) webOpenRange {
+	if start.After(end) {
+		start = end
+	}
+	startKey := start.Format("2006-01-02")
+	cum := 0
+	for k, n := range usersByDay {
+		if k < startKey {
+			cum += n
+		}
+	}
+	span := int(end.Sub(start)/(24*time.Hour)) + 1
+	var gran string
+	if span <= 45 {
+		gran = "day"
+	} else if span <= 180 {
+		gran = "week"
+	} else {
+		gran = "month"
+	}
+	out := webOpenRange{Granularity: gran, Points: []webOpenPoint{}}
+	var bStart, bEnd time.Time
+	var bNew, bPosts, bReplies int
+	hasBucket := false
+	flush := func() {
+		if !hasBucket {
+			return
+		}
+		var label, tip string
+		if gran == "day" {
+			label = bStart.Format("1/2")
+			tip = fmt.Sprintf("%d 年 %d 月 %d 日", bStart.Year(), int(bStart.Month()), bStart.Day())
+		} else if gran == "week" {
+			label = bStart.Format("1/2")
+			if bStart.Equal(bEnd) {
+				tip = fmt.Sprintf("%d 年 %d 月 %d 日", bStart.Year(), int(bStart.Month()), bStart.Day())
+			} else if bStart.Year() != bEnd.Year() {
+				tip = fmt.Sprintf("%d 年 %d 月 %d 日至 %d 年 %d 月 %d 日", bStart.Year(), int(bStart.Month()), bStart.Day(), bEnd.Year(), int(bEnd.Month()), bEnd.Day())
+			} else if bStart.Month() != bEnd.Month() {
+				tip = fmt.Sprintf("%d 年 %d 月 %d 日至 %d 月 %d 日", bStart.Year(), int(bStart.Month()), bStart.Day(), int(bEnd.Month()), bEnd.Day())
+			} else {
+				tip = fmt.Sprintf("%d 年 %d 月 %d 日至 %d 日", bStart.Year(), int(bStart.Month()), bStart.Day(), bEnd.Day())
+			}
+		} else {
+			label = fmt.Sprintf("%d/%d", bStart.Year(), int(bStart.Month()))
+			tip = fmt.Sprintf("%d 年 %d 月", bStart.Year(), int(bStart.Month()))
+		}
+		out.Points = append(out.Points, webOpenPoint{
+			Label:    label,
+			Tip:      tip,
+			NewUsers: bNew,
+			CumUsers: cum,
+			Posts:    bPosts,
+			Replies:  bReplies,
+		})
+		bNew, bPosts, bReplies = 0, 0, 0
+		hasBucket = false
+	}
+	for d := start; !d.After(end); d = d.AddDate(0, 0, 1) {
+		split := false
+		if hasBucket {
+			if gran == "day" {
+				split = true
+			} else if gran == "week" {
+				split = d.Weekday() == time.Monday
+			} else {
+				split = d.Year() != bStart.Year() || d.Month() != bStart.Month()
+			}
+		}
+		if split {
+			flush()
+		}
+		if !hasBucket {
+			bStart = d
+			hasBucket = true
+		}
+		bEnd = d
+		key := d.Format("2006-01-02")
+		nu := usersByDay[key]
+		p := postsByDay[key]
+		r := repliesByDay[key]
+		cum += nu
+		bNew += nu
+		bPosts += p
+		bReplies += r
+		out.UsersAdded += nu
+		out.PostsAdded += p
+		out.RepliesAdded += r
+	}
+	flush()
+	return out
 }
 
 type webGovMonth struct {
@@ -6262,39 +7675,32 @@ func (s *server) loadOpenStats() (webOpenStats, error) {
 	loc := time.FixedZone("Asia/Taipei", 8*60*60)
 	nowT := time.Now().In(loc)
 	today := time.Date(nowT.Year(), nowT.Month(), nowT.Day(), 0, 0, 0, 0, loc)
-	start := today.AddDate(0, 0, -29)
-	startUTC := start.UTC().Format(time.RFC3339)
-
-	const daysN = 30
-	days := make([]webOpenDay, daysN)
-	indexByDate := make(map[string]int, daysN)
-	for i := range daysN {
-		d := start.AddDate(0, 0, i)
-		key := d.Format("2006-01-02")
-		days[i] = webOpenDay{Date: key, ShortDate: d.Format("1/2")}
-		indexByDate[key] = i
-	}
+	todayKey := today.Format("2006-01-02")
 
 	var stats webOpenStats
 	stats.UpdatedAt = nowT.Format("2006 年 1 月 2 日 15:04")
 
-	var baseUsers int
-	if err := s.db.QueryRow(`SELECT count(*) FROM users WHERE suspended_at IS NULL AND created_at < ?`, startUTC).Scan(&baseUsers); err != nil {
-		return stats, err
+	usersByDay := map[string]int{}
+	postsByDay := map[string]int{}
+	repliesByDay := map[string]int{}
+	firstKey := ""
+	noteDay := func(day string) {
+		if day != "" && (firstKey == "" || day < firstKey) {
+			firstKey = day
+		}
 	}
-	rows, err := s.db.Query(`SELECT created_at FROM users WHERE suspended_at IS NULL AND created_at >= ?`, startUTC)
+
+	rows, err := s.db.Query(`SELECT date(created_at, '+8 hours'), count(*) FROM users WHERE suspended_at IS NULL GROUP BY 1`)
 	if err != nil {
 		return stats, err
 	}
 	for rows.Next() {
-		var at string
-		if rows.Scan(&at) == nil {
-			if t, perr := time.Parse(time.RFC3339, at); perr == nil {
-				if idx, ok := indexByDate[t.In(loc).Format("2006-01-02")]; ok {
-					days[idx].NewUsers++
-					stats.Users30d++
-				}
-			}
+		var day string
+		var n int
+		if rows.Scan(&day, &n) == nil && day != "" {
+			usersByDay[day] = n
+			stats.TotalUsers += n
+			noteDay(day)
 		}
 	}
 	rows.Close()
@@ -6302,40 +7708,23 @@ func (s *server) loadOpenStats() (webOpenStats, error) {
 		return stats, err
 	}
 
-	cum := baseUsers
-	for i := range daysN {
-		cum += days[i].NewUsers
-		days[i].CumUsers = cum
-	}
-	stats.TotalUsers = cum
-
-	if err := s.db.QueryRow(`SELECT
+	prows, err := s.db.Query(`SELECT date(p.created_at, '+8 hours'),
 		count(CASE WHEN p.parent_id IS NULL THEN 1 END),
 		count(CASE WHEN p.parent_id IS NOT NULL THEN 1 END)
-		FROM forum_posts p LEFT JOIN users u ON u.id = p.author_id WHERE `+forumActive).Scan(&stats.TotalPosts, &stats.TotalReplies); err != nil {
-		return stats, err
-	}
-	prows, err := s.db.Query(`SELECT p.parent_id IS NULL, p.created_at
 		FROM forum_posts p LEFT JOIN users u ON u.id = p.author_id
-		WHERE `+forumActive+` AND p.created_at >= ?`, startUTC)
+		WHERE ` + forumActive + ` GROUP BY 1`)
 	if err != nil {
 		return stats, err
 	}
 	for prows.Next() {
-		var isPost bool
-		var at string
-		if prows.Scan(&isPost, &at) == nil {
-			if t, perr := time.Parse(time.RFC3339, at); perr == nil {
-				if idx, ok := indexByDate[t.In(loc).Format("2006-01-02")]; ok {
-					if isPost {
-						days[idx].Posts++
-						stats.Posts30d++
-					} else {
-						days[idx].Replies++
-						stats.Replies30d++
-					}
-				}
-			}
+		var day string
+		var p, r int
+		if prows.Scan(&day, &p, &r) == nil && day != "" {
+			postsByDay[day] = p
+			repliesByDay[day] = r
+			stats.TotalPosts += p
+			stats.TotalReplies += r
+			noteDay(day)
 		}
 	}
 	prows.Close()
@@ -6343,7 +7732,28 @@ func (s *server) loadOpenStats() (webOpenStats, error) {
 		return stats, err
 	}
 
-	raw, err := json.Marshal(days)
+	allStart := today
+	if firstKey != "" && firstKey < todayKey {
+		if parsed, perr := time.ParseInLocation("2006-01-02", firstKey, loc); perr == nil {
+			allStart = parsed
+		}
+	}
+
+	r30d := buildOpenSeries(today.AddDate(0, 0, -29), today, usersByDay, postsByDay, repliesByDay)
+	r3m := buildOpenSeries(today.AddDate(0, -3, 1), today, usersByDay, postsByDay, repliesByDay)
+	r1y := buildOpenSeries(today.AddDate(-1, 0, 1), today, usersByDay, postsByDay, repliesByDay)
+	rAll := buildOpenSeries(allStart, today, usersByDay, postsByDay, repliesByDay)
+
+	stats.Users30d = r30d.UsersAdded
+	stats.Posts30d = r30d.PostsAdded
+	stats.Replies30d = r30d.RepliesAdded
+
+	raw, err := json.Marshal(map[string]webOpenRange{
+		"30d": r30d,
+		"3m":  r3m,
+		"1y":  r1y,
+		"all": rAll,
+	})
 	if err != nil {
 		return stats, err
 	}
@@ -6838,6 +8248,7 @@ type throttle struct {
 	mu    sync.Mutex
 	hits  map[string][]time.Time
 	calls int
+	peak  int
 }
 
 func newThrottle() *throttle {
@@ -6851,13 +8262,24 @@ func (t *throttle) allow(key string, limit int, window time.Duration) bool {
 	t.calls++
 	if t.calls%4096 == 0 {
 		for k, hs := range t.hits {
-			if len(hs) == 0 || hs[len(hs)-1].Before(at) {
+			if len(hs) == 0 || !hs[len(hs)-1].After(at) {
 				delete(t.hits, k)
 			}
 		}
 	}
+	existing, exists := t.hits[key]
+	if !exists && len(t.hits) >= maxThrottleKeys {
+		for k, hs := range t.hits {
+			if len(hs) == 0 || !hs[len(hs)-1].After(at) {
+				delete(t.hits, k)
+			}
+		}
+		if len(t.hits) >= maxThrottleKeys {
+			return false
+		}
+	}
 	var kept []time.Time
-	for _, expiry := range t.hits[key] {
+	for _, expiry := range existing {
 		if expiry.After(at) {
 			kept = append(kept, expiry)
 		}
@@ -6867,6 +8289,7 @@ func (t *throttle) allow(key string, limit int, window time.Duration) bool {
 		return false
 	}
 	t.hits[key] = append(kept, at.Add(window))
+	t.peak = max(t.peak, len(t.hits))
 	return true
 }
 
@@ -6893,14 +8316,35 @@ func (t *throttle) prune() {
 			delete(t.hits, k)
 		}
 	}
+	if len(t.hits) == 0 && t.peak > 0 {
+		t.hits = map[string][]time.Time{}
+		t.peak = 0
+	} else if t.peak > 4096 && len(t.hits) < t.peak/4 {
+		fresh := make(map[string][]time.Time, len(t.hits))
+		maps.Copy(fresh, t.hits)
+		t.hits = fresh
+		t.peak = len(fresh)
+	}
 }
 
 func clientIP(r *http.Request) string {
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
 	if host == "127.0.0.1" || host == "::1" {
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			return strings.TrimSpace(strings.Split(xff, ",")[0])
+			// Caddy 直連時僅寫入單一 IP；取最右側合法 IP 可避免日後加掛前置代理時遭偽造最左端標頭
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				if addr, err := netip.ParseAddr(strings.TrimSpace(parts[i])); err == nil {
+					return addr.Unmap().String()
+				}
+			}
 		}
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Unmap().String()
 	}
 	return host
 }
@@ -7253,6 +8697,24 @@ ALTER TABLE legal_holds ADD COLUMN dedup_key BLOB;
 `, `
 INSERT OR IGNORE INTO forum_boards (id, slug, name, description, sort_order) VALUES
 	(5, 'japan-travel', '日本旅遊', '日本自由行、深度旅遊與短暫移居，四季賞楓、滑雪、登山、露營、溫泉、祭典與活動討論', 4);
+`, `
+ALTER TABLE moderation_logs ADD COLUMN target_kind TEXT NOT NULL DEFAULT '';
+ALTER TABLE moderation_logs ADD COLUMN basis TEXT NOT NULL DEFAULT '';
+ALTER TABLE moderation_logs ADD COLUMN resolution TEXT NOT NULL DEFAULT '';
+UPDATE moderation_logs SET target_kind = CASE
+	WHEN action = 'wrong_board' THEN 'post'
+	WHEN action = 'reset_handle' THEN 'handle'
+	WHEN action = 'reset_profile' THEN 'profile'
+	WHEN target_post_id IS NOT NULL THEN COALESCE(
+		(SELECT CASE WHEN fp.parent_id IS NULL THEN 'post' ELSE 'reply' END FROM forum_posts fp WHERE fp.id = moderation_logs.target_post_id),
+		'post'
+	)
+	ELSE 'account'
+END WHERE target_kind = '';
+UPDATE moderation_logs SET resolution = COALESCE(
+	(SELECT a.decision FROM appeals a WHERE a.log_id = moderation_logs.id AND a.status IN ('overturned', 'upheld') AND a.decision != ''),
+	''
+) WHERE resolution = '' AND appeal_status IN ('overturned', 'upheld');
 `}
 
 func openDB(path string) *sql.DB {

@@ -37,6 +37,7 @@ func TestSiteRoutesAndSecurity(t *testing.T) {
 		{"/verify", "「零成本開新帳號」是網路社群失去信任的源頭"},
 		{"/verify", "護照驗證到底做了什麼？"},
 		{"/verify/details", "護照驗證完整技術說明"},
+		{"/verify/details", "已註銷護照號碼"},
 		{"/rules", "社群規範"},
 		{"/rules", "公共空間裡應該遵守的底線"},
 		{"/rules", "初犯警告起跳"},
@@ -49,6 +50,7 @@ func TestSiteRoutesAndSecurity(t *testing.T) {
 		{"/guide", "註冊與護照驗證"},
 		{"/guide", "登入、通行密鑰與帳號取回"},
 		{"/guide", "發文、留言與圖片"},
+		{"/guide", "日本旅遊"},
 		{"/guide", "資料匯出與刪除帳號"},
 		{"/terms", "台社服務條款"},
 		{"/terms", "contact@taishe.tw"},
@@ -83,10 +85,10 @@ func TestSiteRoutesAndSecurity(t *testing.T) {
 			`popovertarget="nav-menu"`,
 			`id="nav-menu"`,
 			`href="/verify"`,
-			`href="/rules"`,
 			`href="/guide"`,
-			`href="/log"`,
 			`href="/open"`,
+			`href="/cases"`,
+			`href="/rules"`,
 			`href="/terms"`,
 			`href="/privacy"`,
 			`class="top-link wide-only" href="/contact"`,
@@ -126,6 +128,7 @@ func TestSiteRoutesAndSecurity(t *testing.T) {
 		{"/sitemap.xml", "max-age=86400"},
 		{"/favicon.ico", "max-age=604800"},
 		{"/og.jpg", "max-age=604800"},
+		{"/sense.webp", "max-age=604800"},
 		{"/screens/hot.webp", "max-age=604800"},
 		{"/screens/welcome.webp", "max-age=604800"},
 		{"/screens/verify.webp", "max-age=604800"},
@@ -156,7 +159,7 @@ func TestSiteRoutesAndSecurity(t *testing.T) {
 		}
 		if tc.path == "/sitemap.xml" {
 			body := rec.Body.String()
-			if !strings.Contains(body, "/about</loc>") || strings.Contains(body, "/values</loc>") || !strings.Contains(body, "/guide</loc>") || !strings.Contains(body, "/log</loc>") || !strings.Contains(body, "/open</loc>") || !strings.Contains(body, "/contact</loc>") {
+			if !strings.Contains(body, "/about</loc>") || strings.Contains(body, "/values</loc>") || !strings.Contains(body, "/guide</loc>") || !strings.Contains(body, "/cases</loc>") || !strings.Contains(body, "/open</loc>") || !strings.Contains(body, "/contact</loc>") {
 				t.Fatalf("sitemap unexpected entries: %s", body)
 			}
 		}
@@ -170,7 +173,7 @@ func TestSiteRoutesAndSecurity(t *testing.T) {
 	}
 
 	// 本機開發：動態路由同源代理到 API，不套用官網 CSP
-	for _, path := range []string{"/hot", "/b/taishe", "/p/abcd1234", "/@yuting", "/log?case=TS-2026-0001", "/open", "/api/media/a.jpg"} {
+	for _, path := range []string{"/hot", "/b/taishe", "/p/abcd1234", "/@yuting", "/cases?case=2026-0001", "/open", "/api/media/a.jpg"} {
 		proxied = ""
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest("GET", "http://localhost:8090"+path, nil))

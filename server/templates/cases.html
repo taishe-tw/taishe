@@ -1,0 +1,37 @@
+{{/* 公開處置紀錄僅約束執法者並建立判例，絕不揭露 @帳號、違規原文或反向連回原討論串 */}}
+{{define "main"}}
+<main>
+<div class="page-head">
+<h1>違規處置紀錄</h1>
+<p class="lead">全站所有處置與申訴撤銷一律去識別化公開，不揭露帳號名稱、檢舉人與違規原文。若對特定案件的尺度有疑問，歡迎附上案件編號到「<a href="/b/taishe">台社</a>」版公開討論。累計違規處置 {{comma .LogTotal}} 筆，其中已撤銷 {{comma .LogOverturn}} 筆。</p>
+</div>
+
+<div class="tldr">
+<p>公開處置紀錄是為了約束台社的執法權力、把抽象規範變成可預測的判例，而不是公開羞辱個人。</p>
+</div>
+
+<section class="qa" aria-label="處置紀錄清單">
+{{if .CaseFilter}}
+<div class="log-filter">
+<span>目前篩選案件編號：<code>{{.CaseFilter}}</code></span>
+<a href="/cases">查看全部紀錄</a>
+</div>
+{{end}}
+{{if .Logs}}
+<ol class="log-list">
+{{range .Logs}}
+<li class="log-item" id="{{.CaseCode}}">
+<p class="log-meta"><code>{{.CaseCode}}</code><span>{{taipeiDate .Date}}</span>{{if .Board}}<span>{{.Board}}</span>{{end}}{{if and .TargetKind (ne (targetKindLabel .TargetKind) .Board)}}<span>{{targetKindLabel .TargetKind}}</span>{{end}}<span>{{.Rule}}</span><span>{{actionLabel .Action}}</span></p>
+{{if .Basis}}<p class="log-basis">量刑依據：{{.Basis}}</p>{{end}}
+<p class="log-summary">{{.Summary}}</p>
+{{if .AppealStatus}}<p class="log-appeal"><strong>{{appealLabel .AppealStatus}}</strong>{{if .Resolution}}：{{.Resolution}}{{end}}</p>{{end}}
+</li>
+{{end}}
+</ol>
+{{if .Next}}<a class="more" href="/cases?after={{.Next}}">更早的紀錄</a>{{end}}
+{{else}}
+<p class="empty"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="m8.6 12.2 2.3 2.3 4.7-4.9" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>{{if .CaseFilter}}找不到編號為 {{.CaseFilter}} 的違規處置紀錄。{{else}}目前沒有違規處置紀錄。{{end}}</p>
+{{end}}
+</section>
+</main>
+{{end}}

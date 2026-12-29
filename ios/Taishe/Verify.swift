@@ -230,7 +230,7 @@ struct ScanPassportView: View {
                                     .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
-                        } else if verdict == .unreadable || verdict == .expired {
+                        } else if verdict == .unreadable || verdict == .expired || verdict == .revoked {
                             Button {
                                 if !session.path.isEmpty {
                                     session.path.removeLast()
@@ -564,6 +564,7 @@ extension Verdict {
         case .verified: "已驗證台灣人身分"
         case .taken: "這本護照已經驗證過其他帳號"
         case .expired: "這本護照已經過期"
+        case .revoked: "這本護照已註銷"
         case .unsupported: "這台裝置不支援讀取護照晶片"
         case .unreadable: "無法讀取晶片"
         case .cancelled: ""
@@ -579,6 +580,7 @@ extension Verdict {
         switch self {
         case .verified: "台社不會儲存你的姓名、照片或證件號碼。"
         case .expired: "請使用仍在效期內的護照。"
+        case .revoked: "請使用有效的新護照。"
         case .unsupported: "請改用支援 NFC 的 iPhone 完成驗證。"
         case .unreadable: "請確認三項資料和護照資料頁上的相同，再把護照封底貼緊手機背面上方，重新試一次。"
         case .limited: "請稍後再試。"

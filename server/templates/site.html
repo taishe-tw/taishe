@@ -37,12 +37,12 @@
 <button type="button" class="nav-more-btn" popovertarget="nav-menu">更多<svg class="caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m6.5 9.5 5.5 5.5 5.5-5.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
 <div id="nav-menu" class="nav-menu" popover>
 <a href="/verify">驗證台灣人</a>
-<a href="/rules">社群規範</a>
 <a href="/guide">使用說明</a>
 <hr>
-<a href="/log"{{if eq .BasePath "/log"}} aria-current="page"{{end}}>違規處置紀錄</a>
 <a href="/open"{{if eq .BasePath "/open"}} aria-current="page"{{end}}>公開數據</a>
+<a href="/cases"{{if eq .BasePath "/cases"}} aria-current="page"{{end}}>違規處置紀錄</a>
 <hr>
+<a href="/rules">社群規範</a>
 <a href="/terms">服務條款</a>
 <a href="/privacy">隱私政策</a>
 <hr class="narrow-only">

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
@@ -98,7 +100,7 @@ func testServer(t *testing.T, c caps) (*httptest.Server, *sql.DB) {
 	t.Setenv("TAISHE_VERIFY_KEY", hex.EncodeToString(verifyKey))
 	t.Setenv("TAISHE_MEDIA", t.TempDir())
 	db := openDB(filepath.Join(t.TempDir(), "test.db"))
-	srv := httptest.NewServer(routes(t.Context(), db, c, verifyKey))
+	srv := httptest.NewServer(routes(t.Context(), db, c, verifyKey, newStaticRevokedStore()))
 	t.Cleanup(func() { srv.Close(); db.Close() })
 	return srv, db
 }
@@ -246,6 +248,11 @@ func fakePassport(t *testing.T, root *x509.Certificate, rootKey *rsa.PrivateKey,
 
 func fakePassportBorn(t *testing.T, root *x509.Certificate, rootKey *rsa.PrivateKey, id, birthYYMMDD string, expiry time.Time) (dg1, sod []byte) {
 	t.Helper()
+	return fakePassportDoc(t, root, rootKey, "A12345678", id, birthYYMMDD, expiry)
+}
+
+func fakePassportDoc(t *testing.T, root *x509.Certificate, rootKey *rsa.PrivateKey, doc, id, birthYYMMDD string, expiry time.Time) (dg1, sod []byte) {
+	t.Helper()
 	must := func(b []byte, err error) []byte {
 		if err != nil {
 			t.Fatal(err)
@@ -260,7 +267,7 @@ func fakePassportBorn(t *testing.T, root *x509.Certificate, rootKey *rsa.Private
 	derBytes := must(x509.CreateCertificate(rand.Reader, tmpl, root, &key.PublicKey, rootKey))
 	ds, _ := x509.ParseCertificate(derBytes)
 	line1 := fmt.Sprintf("%-44s", "P<TWNHSU<<YU<TING")
-	line2 := fmt.Sprintf("%-44s", "A123456780TWN"+birthYYMMDD+"0M"+expiry.Format("060102")+"0"+fmt.Sprintf("%-14s", id)+"00")
+	line2 := fmt.Sprintf("%-44s", fmt.Sprintf("%-9s", doc)+"0TWN"+birthYYMMDD+"0M"+expiry.Format("060102")+"0"+fmt.Sprintf("%-14s", id)+"00")
 	mrz := strings.ReplaceAll(line1+line2, " ", "<")
 	dg1 = must(asn1.Marshal(asn1.RawValue{Class: asn1.ClassApplication, Tag: 1, IsCompound: true,
 		Bytes: must(asn1.Marshal(asn1.RawValue{Class: asn1.ClassApplication, Tag: 31, Bytes: []byte(mrz)}))}))
@@ -796,7 +803,7 @@ func TestRekognitionSyncRejectionAndAppeals(t *testing.T) {
 	}
 
 	// 永久停權帳號 14 天專屬申訴流程
-	res, _ := db.Exec(`INSERT INTO moderation_logs (case_code, target_user_id, board_name, rule, action, summary, created_at) VALUES ('TS-2026-0001', ?, '閒聊', '規則 6', 'suspend', '重大違規測試', ?)`, amyID, now())
+	res, _ := db.Exec(`INSERT INTO moderation_logs (case_code, target_user_id, board_name, rule, action, summary, created_at) VALUES ('2026-0001', ?, '閒聊', '規則 6', 'suspend', '重大違規測試', ?)`, amyID, now())
 	logID, _ := res.LastInsertId()
 	_, _ = db.Exec(`UPDATE users SET suspended_at = ?, suspend_rule = '規則 6', suspend_reason = '重大違規測試', suspend_log_id = ? WHERE id = ?`, now(), logID, amyID)
 	_, _ = db.Exec(`DELETE FROM sessions WHERE user_id = ?`, amyID)
@@ -847,7 +854,7 @@ func TestAntiSpamAndWebLog(t *testing.T) {
 	}
 	request(t, "PUT", fmt.Sprintf("%s/api/forum/posts/%d/like", srv.URL, pid), ben, nil)
 	request(t, "DELETE", fmt.Sprintf("%s/api/forum/posts/%d", srv.URL, pid2), amy, nil)
-	_, _ = db.Exec(`INSERT INTO moderation_logs (case_code, board_name, rule, action, summary, appeal_status, created_at) VALUES ('TS-2026-0099', '閒聊', '規則 4', 'mute_1d', '重複洗版廣告', 'overturned', ?)`, now())
+	_, _ = db.Exec(`INSERT INTO moderation_logs (case_code, board_name, target_kind, rule, action, basis, summary, appeal_status, resolution, created_at) VALUES ('2026-0099', '閒聊', 'reply', '規則 4', 'mute_1d', '近 12 個月第 2 次有效違規，依累計階梯進至第 2 階', '重複洗版廣告', 'overturned', '經重新檢視討論串，確認非商業廣告，撤銷處置。', ?)`, now())
 
 	// 未登入訪客不可用純數字 ID 掃出已刪除孤兒空殼，但可透過分享短碼讀取空殼
 	if code, _ := request(t, "GET", fmt.Sprintf("%s/api/forum/posts/%d", srv.URL, pid2), "", nil); code != 404 {
@@ -944,13 +951,13 @@ func TestAntiSpamAndWebLog(t *testing.T) {
 	if !strings.Contains(wrongBoardPage, "發錯主題版已移除，這串討論已鎖定") || strings.Contains(wrongBoardPage, "違反社群規範已移除並鎖定") {
 		t.Fatalf("wrong_board lock banner wrong")
 	}
-	logPage := checkPublicPage("/log")
-	if !strings.Contains(logPage, "TS-2026-0099") || !strings.Contains(logPage, "禁言 1 天") || !strings.Contains(logPage, "申訴成立，已撤銷處置") || strings.Contains(logPage, "web_amy") || !strings.Contains(logPage, `https://xn--kpr018f.tw/log`) || strings.Contains(logPage, "<footer>") {
-		t.Fatalf("web log check failed: %s", logPage)
+	casesPage := checkPublicPage("/cases")
+	if !strings.Contains(casesPage, "2026-0099") || !strings.Contains(casesPage, "留言") || !strings.Contains(casesPage, "量刑依據：近 12 個月第 2 次有效違規") || !strings.Contains(casesPage, "禁言 1 天") || !strings.Contains(casesPage, "申訴成立，已撤銷處置") || !strings.Contains(casesPage, "經重新檢視討論串，確認非商業廣告") || !strings.Contains(casesPage, "約束台社的執法權力") || !strings.Contains(casesPage, `href="/b/taishe"`) || strings.Contains(casesPage, "web_amy") || !strings.Contains(casesPage, `https://xn--kpr018f.tw/cases`) || strings.Contains(casesPage, "<footer>") {
+		t.Fatalf("web cases check failed: %s", casesPage)
 	}
-	casePage := checkPublicPage("/log?case=ts-2026-0099")
-	if !strings.Contains(casePage, "目前篩選案件編號") || !strings.Contains(casePage, "TS-2026-0099") {
-		t.Fatalf("web log case filter failed")
+	casePage := checkPublicPage("/cases?case=2026-0099")
+	if !strings.Contains(casePage, "目前篩選案件編號") || !strings.Contains(casePage, "2026-0099") {
+		t.Fatalf("web cases filter failed")
 	}
 	openPage := checkPublicPage("/open")
 	if !strings.Contains(openPage, "有效已驗證帳號數") || !strings.Contains(openPage, "公開貼文與留言數") || !strings.Contains(openPage, `id="chart-users"`) || !strings.Contains(openPage, `id="chart-activity"`) || !strings.Contains(openPage, `id="open-data"`) || !strings.Contains(openPage, `id="gov"`) || !strings.Contains(openPage, `id="finance"`) || !strings.Contains(openPage, `id="code"`) || !strings.Contains(openPage, `https://github.com/taishe-tw/taishe`) || !strings.Contains(openPage, "累計收到 <strong>0</strong> 件") || !strings.Contains(openPage, `/vendor/chart.4.6.3.umd.min.js`) || !strings.Contains(openPage, `/open.js`) || strings.Contains(openPage, "<table") || strings.Contains(openPage, `class="boards"`) || strings.Contains(openPage, "web_amy") || strings.Contains(openPage, "<footer>") || strings.Contains(openPage, "查看執法透明度") || !strings.Contains(openPage, `https://xn--kpr018f.tw/open`) {
@@ -979,7 +986,7 @@ func TestAntiSpamAndWebLog(t *testing.T) {
 	if !strings.Contains(openRes.Header.Get("Content-Security-Policy"), "script-src 'self'") {
 		t.Fatalf("/open CSP missing script-src 'self': %q", openRes.Header.Get("Content-Security-Policy"))
 	}
-	// /open 與 /log 即使發生錯誤（例如限速 429）也不應帶出網頁版社群側欄
+	// /open 與 /cases 即使發生錯誤（例如限速 429）也不應帶出網頁版社群側欄
 	tight := loose
 	tight.guestReadsPerMin = 1
 	limitSrv, _ := testServer(t, tight)
@@ -1012,7 +1019,7 @@ func TestAntiSpamAndWebLog(t *testing.T) {
 	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for _, tc := range [][2]string{
 		{"/hot/", "/hot"},
-		{"/log/", "/log"},
+		{"/cases/", "/cases"},
 		{"/open/", "/open"},
 		{"/b/1", "/b/taishe"},
 		{"/b/3?sort=likes", "/b/chat?sort=likes"},
@@ -1422,7 +1429,7 @@ func TestAdminScriptSnapshotsAndPushOutbox(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "admin.db")
 	db := openDB(dbPath)
 	defer db.Close()
-	srv := httptest.NewServer(routes(t.Context(), db, loose, verifyKey))
+	srv := httptest.NewServer(routes(t.Context(), db, loose, verifyKey, newStaticRevokedStore()))
 	defer srv.Close()
 
 	amy, _ := signUp(t, srv, "adm_amy")
@@ -1499,7 +1506,7 @@ func TestAdminScriptSnapshotsAndPushOutbox(t *testing.T) {
 	// 只累計最近 12 個月內的違規：366 天前的舊違規不計入，auto 應依序由 warn 進到 mute_1d
 	oldAt := time.Now().UTC().Add(-366 * 24 * time.Hour).Format(time.RFC3339)
 	amyID := userID(t, srv, amy)
-	if _, err := db.Exec(`INSERT INTO moderation_logs (case_code, target_user_id, board_name, rule, action, summary, created_at) VALUES ('TS-2025-0001', ?, '閒聊', '規則 3', 'mute_30d', '超過一年舊紀錄', ?)`, amyID, oldAt); err != nil {
+	if _, err := db.Exec(`INSERT INTO moderation_logs (case_code, target_user_id, board_name, rule, action, summary, created_at) VALUES ('2025-0001', ?, '閒聊', '規則 3', 'mute_30d', '超過一年舊紀錄', ?)`, amyID, oldAt); err != nil {
 		t.Fatalf("insert old moderation_log: %v", err)
 	}
 	if out := runAdmin("action", "adm_amy", "規則 1", "auto", "首次洗版"); !strings.Contains(out, "警告") {
@@ -1769,9 +1776,9 @@ func TestSweep180DayPurgeAndSuspendedExport(t *testing.T) {
 	_, pKeep := request(t, "POST", srv.URL+"/api/forum/posts", amy, map[string]any{"board_id": 3, "title": "正常主文"})
 
 	// 檢舉 p1 並把 legal_holds 設成已過期；p2 建 pending 申訴；停權 amy 測試匯出個人資料
-	resLog, _ := db.Exec(`INSERT INTO moderation_logs (case_code, target_user_id, target_post_id, board_name, rule, action, summary, created_at) VALUES ('TS-2026-0701', ?, ?, '閒聊', '規則 2', 'remove_post', '測試下架', ?)`, amyID, p2ID, now())
+	resLog, _ := db.Exec(`INSERT INTO moderation_logs (case_code, target_user_id, target_post_id, board_name, rule, action, summary, created_at) VALUES ('2026-0701', ?, ?, '閒聊', '規則 2', 'remove_post', '測試下架', ?)`, amyID, p2ID, now())
 	logID2, _ := resLog.LastInsertId()
-	resSusp, _ := db.Exec(`INSERT INTO moderation_logs (case_code, target_user_id, board_name, rule, action, summary, created_at) VALUES ('TS-2026-0702', ?, '閒聊', '規則 6', 'suspend', '永久停權測試', ?)`, amyID, now())
+	resSusp, _ := db.Exec(`INSERT INTO moderation_logs (case_code, target_user_id, board_name, rule, action, summary, created_at) VALUES ('2026-0702', ?, '閒聊', '規則 6', 'suspend', '永久停權測試', ?)`, amyID, now())
 	suspLogID, _ := resSusp.LastInsertId()
 	_, _ = db.Exec(`UPDATE users SET display_name = '舊名字', bio = '舊自介', suspended_at = ?, suspend_rule = '規則 6', suspend_reason = '永久停權測試', suspend_log_id = ? WHERE id = ?`, now(), suspLogID, amyID)
 	_, _ = db.Exec(`DELETE FROM sessions WHERE user_id = ?`, amyID)
@@ -2029,7 +2036,7 @@ func TestPlatformResetHandle(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "reset_handle.db")
 	db := openDB(dbPath)
 	t.Cleanup(func() { db.Close() })
-	srv := httptest.NewServer(routes(t.Context(), db, loose, verifyKey))
+	srv := httptest.NewServer(routes(t.Context(), db, loose, verifyKey, newStaticRevokedStore()))
 	t.Cleanup(srv.Close)
 
 	// 建立假冒帳號與另一正常帳號
@@ -2919,7 +2926,7 @@ func TestLegalGovernanceFixesAndBanDeleted(t *testing.T) {
 	if !strings.HasSuffix(cdUntil, "T23:59:59Z") {
 		t.Fatalf("cooldown until must round to end of day (T23:59:59Z), got %q", cdUntil)
 	}
-	// 執行 ban-deleted 後，同一本護照驗證須回 403 banned，/log 須公開記錄，且 revoke 可撤銷
+	// 執行 ban-deleted 後，同一本護照驗證須回 403 banned，/cases 須公開記錄，且 revoke 可撤銷
 	buf.Reset()
 	if err := runAdminDB(db, []string{"ban-deleted", strconv.FormatInt(csaeHoldID, 10), "規則 11", "兒少違規刪帳後追認永久停權"}, &buf); err != nil {
 		t.Fatalf("ban-deleted: %v", err)
@@ -3436,5 +3443,1065 @@ func TestWebAuthnUserPrefix(t *testing.T) {
 	confirmCh := challengeFrom(t, srv.URL+"/api/me/confirm", in["token"].(string), nil)
 	if code, out := request(t, "POST", srv.URL+"/api/me/recovery", in["token"].(string), assertion(key, credID, []byte(wantUID), confirmCh, "https://taishe.tw", "taishe.tw", 0x1d)); code != 200 || out["recovery"] == "" {
 		t.Fatalf("prefixed confirm recovery: %d %v", code, out)
+	}
+}
+
+func makeRevokedTar(t *testing.T, updateDate string, passnos []string, corruptSHA bool) []byte {
+	t.Helper()
+	var xmlBuf strings.Builder
+	xmlBuf.WriteString("<?xml version=\"1.0\" encoding=\"ANSI_X3.4-1968\"?>\r\n")
+	fmt.Fprintf(&xmlBuf, "    <RevokePassnoList update_date=\"%s\">\r\n", updateDate)
+	for _, p := range passnos {
+		fmt.Fprintf(&xmlBuf, "    <revoke passno=\"%s\"/>\r\n", p)
+	}
+	xmlBuf.WriteString("</RevokePassnoList>\r\n")
+	xmlBytes := []byte(xmlBuf.String())
+	sum := sha256.Sum256(xmlBytes)
+	sumHex := hex.EncodeToString(sum[:])
+	if corruptSHA {
+		sumHex = strings.Repeat("0", 64)
+	}
+	sumBytes := []byte(sumHex + "  revoke_passno.xml\n")
+
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	writeEntry := func(name string, body []byte) {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0644, Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeEntry("revoke_passno.xml", xmlBytes)
+	writeEntry("sha256sum.txt", sumBytes)
+	writeEntry("manifest.csv", []byte("name,schema,description\nrevoke_passno.xml,schema-revoke_passno.csv,revoke\n"))
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return tarBuf.Bytes()
+}
+
+func TestRevokedPassportsEnforcement(t *testing.T) {
+	root, rootKey, cscaPath := sharedCSCA(t)
+	verifyKey := bytes.Repeat([]byte{7}, 32)
+	t.Setenv("TAISHE_CSCA", cscaPath)
+	t.Setenv("TAISHE_VERIFY_KEY", hex.EncodeToString(verifyKey))
+	t.Setenv("TAISHE_MEDIA", t.TempDir())
+
+	// 1. 尚未載入名單（或 nil）一律 fail-closed 回 503，不放行
+	coldDB := openDB(filepath.Join(t.TempDir(), "cold.db"))
+	defer coldDB.Close()
+	coldSrv := httptest.NewServer(routes(t.Context(), coldDB, loose, verifyKey, nil))
+	defer coldSrv.Close()
+	dg1Cold, sodCold := fakePassportDoc(t, root, rootKey, "309999999", nextTaiwanID(), "900101", time.Now().AddDate(5, 0, 0))
+	if code, out := request(t, "POST", coldSrv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1Cold, "sod": sodCold, "accepted_terms": true}); code != 503 || out["code"] != "revoked_unavailable" {
+		t.Fatalf("cold start should return 503 revoked_unavailable, got %d %v", code, out)
+	}
+	var unavailCount int
+	_ = coldDB.QueryRow(`SELECT count(*) FROM passport_attempts WHERE result = 'revoked_unavailable'`).Scan(&unavailCount)
+	if unavailCount != 1 {
+		t.Fatalf("want 1 revoked_unavailable attempt, got %d", unavailCount)
+	}
+
+	// 2. 正常運作：擋掉已註銷新註冊、已註銷掛失新照奪帳、已註銷無戶籍國民護照
+	revoked := newStaticRevokedStore("301234567", "302222222", "308888888", "D88888888")
+	db := openDB(filepath.Join(t.TempDir(), "revoked.db"))
+	defer db.Close()
+	srv := httptest.NewServer(routes(t.Context(), db, loose, verifyKey, revoked))
+	defer srv.Close()
+
+	// 已註銷普通護照不能註冊
+	dg1Rev, sodRev := fakePassportDoc(t, root, rootKey, "301234567", nextTaiwanID(), "900101", time.Now().AddDate(5, 0, 0))
+	if code, out := request(t, "POST", srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1Rev, "sod": sodRev, "accepted_terms": true}); code != 422 || out["code"] != "revoked" {
+		t.Fatalf("revoked passport should fail 422 revoked, got %d %v", code, out)
+	}
+
+	// 已過期且也在註銷名單的護照，優先回 expired
+	dg1Exp, sodExp := fakePassportDoc(t, root, rootKey, "301234567", nextTaiwanID(), "900101", time.Now().AddDate(0, 0, -2))
+	if code, out := request(t, "POST", srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1Exp, "sod": sodExp, "accepted_terms": true}); code != 422 || out["code"] != "expired" {
+		t.Fatalf("expired passport should return 422 expired, got %d %v", code, out)
+	}
+
+	// 外交／公務護照未在名單可通過，在名單一樣會被擋
+	dg1DipOK, sodDipOK := fakePassportDoc(t, root, rootKey, "D12345678", nextTaiwanID(), "900101", time.Now().AddDate(5, 0, 0))
+	if code, out := request(t, "POST", srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1DipOK, "sod": sodDipOK, "accepted_terms": true}); code != 200 || out["ticket"] == "" {
+		t.Fatalf("valid diplomatic passport should pass, got %d %v", code, out)
+	}
+	dg1DipRev, sodDipRev := fakePassportDoc(t, root, rootKey, "D88888888", nextTaiwanID(), "900101", time.Now().AddDate(5, 0, 0))
+	if code, out := request(t, "POST", srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1DipRev, "sod": sodDipRev, "accepted_terms": true}); code != 422 || out["code"] != "revoked" {
+		t.Fatalf("revoked diplomatic passport should fail 422 revoked, got %d %v", code, out)
+	}
+
+	// 無戶籍國民已註銷護照也不能註冊
+	dg1NWOHR, sodNWOHR := fakePassportDoc(t, root, rootKey, "308888888", "", "900101", time.Now().AddDate(5, 0, 0))
+	if code, out := request(t, "POST", srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1NWOHR, "sod": sodNWOHR, "accepted_terms": true}); code != 422 || out["code"] != "revoked" {
+		t.Fatalf("revoked NWOHR passport should fail 422 revoked, got %d %v", code, out)
+	}
+
+	// 掛失新護照（效期較新）絕不能用來奪帳（replace_ok），也不應觸發原帳號安全通知
+	victimID := nextTaiwanID()
+	dg1Orig, sodOrig := fakePassportDoc(t, root, rootKey, "301111111", victimID, "900101", time.Now().AddDate(2, 0, 0))
+	code, vOrig := request(t, "POST", srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1Orig, "sod": sodOrig, "accepted_terms": true})
+	if code != 200 {
+		t.Fatalf("orig verify: %d %v", code, vOrig)
+	}
+	code, created := request(t, "POST", srv.URL+"/api/accounts", "", map[string]any{"ticket": vOrig["ticket"], "handle": "rev_victim", "display_name": "原主", "accepted_terms": true})
+	if code != 201 {
+		t.Fatalf("create victim: %d %v", code, created)
+	}
+	dg1StolenNewer, sodStolenNewer := fakePassportDoc(t, root, rootKey, "302222222", victimID, "900101", time.Now().AddDate(6, 0, 0))
+	if code, out := request(t, "POST", srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1StolenNewer, "sod": sodStolenNewer, "accepted_terms": true}); code != 422 || out["code"] != "revoked" {
+		t.Fatalf("revoked newer passport must be blocked before replace_ok, got %d %v", code, out)
+	}
+	var secNotifs int
+	_ = db.QueryRow(`SELECT count(*) FROM notifications WHERE kind = 'security'`).Scan(&secNotifs)
+	if secNotifs != 0 {
+		t.Fatalf("revoked passport should not trigger security notification oracle, got %d", secNotifs)
+	}
+	// 真正有效的新護照仍可正常換照覆蓋
+	dg1ValidNewer, sodValidNewer := fakePassportDoc(t, root, rootKey, "303333333", victimID, "900101", time.Now().AddDate(7, 0, 0))
+	if code, out := request(t, "POST", srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1ValidNewer, "sod": sodValidNewer, "accepted_terms": true}); code != 200 || out["replaces"] != true {
+		t.Fatalf("valid newer passport should replace, got %d %v", code, out)
+	}
+
+	var revCount int
+	_ = db.QueryRow(`SELECT count(*) FROM passport_attempts WHERE result = 'revoked'`).Scan(&revCount)
+	if revCount != 4 {
+		t.Fatalf("want 4 revoked attempts, got %d", revCount)
+	}
+}
+
+func TestRevokedPassportsSyncAndSecurity(t *testing.T) {
+	loc := time.FixedZone("Asia/Taipei", 8*60*60)
+	nowFixed := time.Date(2026, 12, 28, 10, 30, 0, 0, loc)
+
+	var (
+		mu          sync.Mutex
+		primaryMode = "ok"
+		tarPayload  = makeRevokedTar(t, "12/28/2026", []string{"309999999", "301111111", "301111111", "305555555"}, false)
+		metaTarget  = ""
+	)
+	evilSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(makeRevokedTar(t, "12/28/2026", []string{"301111111", "305555555", "309999999"}, false))
+	}))
+	defer evilSrv.Close()
+
+	var mockSrv *httptest.Server
+	mockSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		mode, payload, target := primaryMode, tarPayload, metaTarget
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/dl-old.html":
+			switch mode {
+			case "ok":
+				w.Header().Set("Content-Type", "application/octet-stream")
+				w.Write(payload)
+			case "404":
+				http.NotFound(w, r)
+			case "html":
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Write([]byte("<html><body>File Not Found</body></html>"))
+			case "redirect-evil":
+				http.Redirect(w, r, evilSrv.URL+"/dl.tar", http.StatusFound)
+			}
+		case "/dl-new.html":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Write(payload)
+		case "/meta":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true,
+				"result": map[string]any{
+					"distribution": []map[string]any{
+						{"resourceFormat": "TAR", "resourceDownloadUrl": target},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockSrv.Close()
+
+	// 1. 正常同步、寫入二進位快取、重載、去重排序查詢
+	cachePath := filepath.Join(t.TempDir(), "revoked-passports.bin")
+	store := newRevokedStoreWithURLs(cachePath, mockSrv.URL+"/dl-old.html", mockSrv.URL+"/meta", 3)
+	store.now = func() time.Time { return nowFixed }
+	snap, err := store.sync(context.Background())
+	if err != nil {
+		t.Fatalf("initial sync: %v", err)
+	}
+	if snap.updateDate != "2026-12-28" || len(snap.entries) != 3 {
+		t.Fatalf("want 2026-12-28 with 3 unique entries, got %s (%d)", snap.updateDate, len(snap.entries))
+	}
+	if rev, ready := store.check("305555555"); !ready || !rev {
+		t.Fatalf("expected 305555555 revoked, got rev=%v ready=%v", rev, ready)
+	}
+	if rev, ready := store.check("300000000"); !ready || rev {
+		t.Fatalf("expected 300000000 clean, got rev=%v ready=%v", rev, ready)
+	}
+
+	// 重新從磁碟載入快取
+	reloaded := newRevokedStoreWithURLs(cachePath, mockSrv.URL+"/dl-old.html", mockSrv.URL+"/meta", 3)
+	if err := reloaded.load(); err != nil {
+		t.Fatalf("reload cache: %v", err)
+	}
+	if rev, ready := reloaded.check("309999999"); !ready || !rev {
+		t.Fatalf("reloaded cache missed 309999999")
+	}
+
+	// 2. 快取檔遭竄改 1 bit 必須被 SHA-256 揪出
+	rawCache, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badCache := filepath.Join(t.TempDir(), "corrupt.bin")
+	rawCache[len(rawCache)/2] ^= 0xff
+	if err := os.WriteFile(badCache, rawCache, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadRevokedCache(badCache, 3); err == nil {
+		t.Fatal("corrupted cache should fail SHA-256 verification")
+	}
+
+	// 3. 各種防投毒檢查：錯誤 SHA-256、筆數低於下限、無效號碼、未來日期、日期倒退
+	cases := []struct {
+		name string
+		tar  []byte
+	}{
+		{"bad-sha256", makeRevokedTar(t, "12/28/2026", []string{"301111111", "302222222", "303333333"}, true)},
+		{"too-few", makeRevokedTar(t, "12/28/2026", []string{"301111111", "302222222"}, false)},
+		{"bad-passno", makeRevokedTar(t, "12/28/2026", []string{"301111111", "BAD!12345", "303333333"}, false)},
+		{"future-date", makeRevokedTar(t, "01/15/2027", []string{"301111111", "302222222", "303333333"}, false)},
+		{"rollback-date", makeRevokedTar(t, "12/27/2026", []string{"301111111", "302222222", "303333333"}, false)},
+	}
+	for _, tc := range cases {
+		mu.Lock()
+		primaryMode = "ok"
+		tarPayload = tc.tar
+		mu.Unlock()
+		if _, err := store.sync(context.Background()); err == nil {
+			t.Fatalf("%s: expected error, got nil", tc.name)
+		}
+		if cur := store.snapshot(); cur == nil || cur.updateDate != "2026-12-28" || len(cur.entries) != 3 {
+			t.Fatalf("%s: existing valid snapshot should remain intact", tc.name)
+		}
+	}
+
+	// 4. 跨站重新導向必須被拒絕（防 SSRF）
+	mu.Lock()
+	primaryMode = "redirect-evil"
+	mu.Unlock()
+	if _, err := store.sync(context.Background()); err == nil {
+		t.Fatal("cross-host redirect should be rejected")
+	}
+
+	// 5. 原始網址 404 且中繼資料指向惡意外部主機必須被拒絕
+	mu.Lock()
+	primaryMode = "404"
+	metaTarget = evilSrv.URL + "/dl.tar"
+	mu.Unlock()
+	if _, err := store.sync(context.Background()); err == nil {
+		t.Fatal("evil host from metadata API should be rejected")
+	}
+
+	// 6. 原始網址 404 或回傳 HTML 錯誤頁時，自動向開放平臺查到合法新網址自癒
+	for _, brokenMode := range []string{"404", "html"} {
+		healStore := newRevokedStoreWithURLs(filepath.Join(t.TempDir(), brokenMode+".bin"), mockSrv.URL+"/dl-old.html", mockSrv.URL+"/meta", 3)
+		healStore.now = func() time.Time { return nowFixed }
+		mu.Lock()
+		primaryMode = brokenMode
+		metaTarget = mockSrv.URL + "/dl-new.html"
+		tarPayload = makeRevokedTar(t, "12/28/2026", []string{"301111111", "304444444", "307777777"}, false)
+		mu.Unlock()
+		healed, err := healStore.sync(context.Background())
+		if err != nil {
+			t.Fatalf("self-heal from %s failed: %v", brokenMode, err)
+		}
+		if !healed.has("307777777") {
+			t.Fatalf("self-heal from %s missing entry", brokenMode)
+		}
+	}
+
+	// 7. 驗證正式環境 HTTPS 主機白名單規則
+	prodPrimary := defaultRevokedURL
+	for _, tc := range []struct {
+		u    string
+		want bool
+	}{
+		{"https://www.boca.gov.tw/dl-9999.html", true},
+		{"https://opendata.boca.gov.tw/revoke.tar", true},
+		{"https://boca.gov.tw/revoke.tar", true},
+		{"http://www.boca.gov.tw/dl-9999.html", false},
+		{"https://evil-boca.gov.tw/revoke.tar", false},
+		{"https://169.254.169.254/latest/meta-data", false},
+		{"https://user@www.boca.gov.tw/dl-9999.html", false},
+	} {
+		if got := isAllowedRevokedURL(tc.u, prodPrimary); got != tc.want {
+			t.Fatalf("isAllowedRevokedURL(%q) = %v, want %v", tc.u, got, tc.want)
+		}
+	}
+}
+
+func TestRevokedPassportsAlertsScheduleAndAdminCLI(t *testing.T) {
+	loc := time.FixedZone("Asia/Taipei", 8*60*60)
+	curTime := time.Date(2026, 12, 28, 10, 30, 0, 0, loc)
+
+	var failHTTP atomic.Bool
+	failHTTP.Store(true)
+	var serveDate atomic.Value
+	serveDate.Store("12/28/2026")
+
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failHTTP.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Write(makeRevokedTar(t, serveDate.Load().(string), []string{"301111111", "302222222", "303333333"}, false))
+	}))
+	defer mockSrv.Close()
+
+	var alerts []revokedAlert
+	cachePath := filepath.Join(t.TempDir(), "alerts.bin")
+	store := newRevokedStoreWithURLs(cachePath, mockSrv.URL+"/dl.tar", "", 3)
+	store.now = func() time.Time { return curTime }
+	store.alert = func(subject, msg string) {
+		alerts = append(alerts, revokedAlert{subject: subject, msg: msg})
+	}
+
+	// 冷啟動失敗應立即告警一次，冷卻期內不重複洗版
+	if _, err := store.sync(context.Background()); err == nil {
+		t.Fatal("expected cold-start sync error")
+	}
+	if len(alerts) != 1 || alerts[0].subject != "[Taishe Revoked List] Unavailable" {
+		t.Fatalf("expected immediate Unavailable alert, got %+v", alerts)
+	}
+	curTime = curTime.Add(time.Hour)
+	_, _ = store.sync(context.Background())
+	if len(alerts) != 1 {
+		t.Fatalf("cooldown should suppress repeat alert, got %d", len(alerts))
+	}
+
+	// 恢復正常載入名單，之後再遇暫時斷線 23 小時不應告警，滿 24 小時才告警
+	failHTTP.Store(false)
+	if _, err := store.sync(context.Background()); err != nil {
+		t.Fatalf("recovery sync failed: %v", err)
+	}
+	alerts = nil
+	failHTTP.Store(true)
+	curTime = curTime.Add(24 * time.Hour)
+	_, _ = store.sync(context.Background()) // firstFailAt
+	curTime = curTime.Add(23 * time.Hour)
+	_, _ = store.sync(context.Background())
+	if len(alerts) != 0 {
+		t.Fatalf("should not alert before 24h continuous failure, got %+v", alerts)
+	}
+	curTime = curTime.Add(2 * time.Hour) // 滿 25 小時
+	_, _ = store.sync(context.Background())
+	if len(alerts) != 1 || alerts[0].subject != "[Taishe Revoked List] Sync Failing >24h" {
+		t.Fatalf("expected Sync Failing >24h alert, got %+v", alerts)
+	}
+
+	// 連假測試：名單日期停在 9 天前（春節連假）不告警，滿 14 天才發 Data Stale >14d
+	failHTTP.Store(false)
+	alerts = nil
+	curTime = time.Date(2027, 1, 6, 10, 30, 0, 0, loc) // 距 2026-12-28 滿 9 天
+	if _, err := store.sync(context.Background()); err != nil {
+		t.Fatalf("holiday sync failed: %v", err)
+	}
+	if len(alerts) != 0 {
+		t.Fatalf("9-day holiday lag should not alert, got %+v", alerts)
+	}
+	curTime = time.Date(2027, 1, 11, 10, 30, 0, 0, loc) // 距 2026-12-28 滿 14 天
+	if _, err := store.sync(context.Background()); err != nil {
+		t.Fatalf("stale sync failed: %v", err)
+	}
+	if len(alerts) != 1 || alerts[0].subject != "[Taishe Revoked List] Data Stale >14d" {
+		t.Fatalf("expected Data Stale >14d alert, got %+v", alerts)
+	}
+
+	// 排程判斷驗證
+	snapToday := &revokedSnapshot{updateDate: "2026-12-28", fetchedAt: time.Date(2026, 12, 28, 10, 20, 0, 0, loc)}
+	t1030 := time.Date(2026, 12, 28, 10, 30, 0, 0, loc)
+	if shouldSyncRevokedNow(t1030, snapToday) {
+		t.Fatal("already has today's list, should not sync immediately")
+	}
+	if d := nextRevokedSyncDelay(t1030, snapToday, 0); d < 23*time.Hour || d > 24*time.Hour {
+		t.Fatalf("want ~23h45m until tomorrow 10:15, got %v", d)
+	}
+	snapYesterday := &revokedSnapshot{updateDate: "2026-12-27", fetchedAt: time.Date(2026, 12, 27, 10, 20, 0, 0, loc)}
+	if !shouldSyncRevokedNow(t1030, snapYesterday) {
+		t.Fatal("past 10:15 with yesterday's list should sync immediately")
+	}
+	if d := nextRevokedSyncDelay(t1030, snapYesterday, 0); d != time.Hour {
+		t.Fatalf("same-day late BOCA publish should retry in 1h, got %v", d)
+	}
+
+	// admin revoked-passports status / check CLI 驗證
+	dbPath := filepath.Join(t.TempDir(), "cli.db")
+	cliCache := revokedCachePath(dbPath)
+	if err := saveRevokedCache(cliCache, &revokedSnapshot{
+		updateDate: "2026-12-28",
+		fetchedAt:  t1030.UTC(),
+		entries:    [][9]byte{{'3', '0', '1', '1', '1', '1', '1', '1', '1'}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// adminRevokedPassports 使用 minRevokedPassports，先造一份滿 100,000 筆的快取驗 CLI 完整流程
+	fullEntries := make([][9]byte, minRevokedPassports)
+	for i := range minRevokedPassports {
+		k, _ := packPassportNumber(fmt.Sprintf("%09d", 300000000+i))
+		fullEntries[i] = k
+	}
+	if err := saveRevokedCache(cliCache, &revokedSnapshot{
+		updateDate: "2026-12-28",
+		fetchedAt:  t1030.UTC(),
+		entries:    fullEntries,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := adminRevokedPassports(dbPath, []string{"status"}, &out); err != nil {
+		t.Fatalf("admin status: %v", err)
+	}
+	if !strings.Contains(out.String(), "資料日期：2026-12-28") || !strings.Contains(out.String(), "筆數：100000") {
+		t.Fatalf("unexpected status output: %s", out.String())
+	}
+	out.Reset()
+	if err := adminRevokedPassports(dbPath, []string{"check", "300000042"}, &out); err != nil {
+		t.Fatalf("admin check hit: %v", err)
+	}
+	if !strings.Contains(out.String(), "已註銷") {
+		t.Fatalf("expected hit output, got %s", out.String())
+	}
+	out.Reset()
+	if err := adminRevokedPassports(dbPath, []string{"check", "399999999"}, &out); err != nil {
+		t.Fatalf("admin check miss: %v", err)
+	}
+	if !strings.Contains(out.String(), "未在註銷名單中") {
+		t.Fatalf("expected miss output, got %s", out.String())
+	}
+}
+
+func TestAuditFixesModerationAndEvidence(t *testing.T) {
+	srv, db := testServer(t, loose)
+	amy, amyRec := signUp(t, srv, "aud_amy")
+	ben, _ := signUp(t, srv, "aud_ben")
+	cat, _ := signUp(t, srv, "aud_cat")
+
+	// 1. Critical：admin dismiss 不可解除同圖片上其他 authority／moderation 存證的 held_until
+	code, up := upload(t, srv, amy, coloredPNG(t, color.RGBA{200, 50, 50, 255}))
+	if code != 201 {
+		t.Fatalf("upload: %d %v", code, up)
+	}
+	photoName := up["name"].(string)
+	code, postOut := request(t, "POST", srv.URL+"/api/forum/posts", amy, map[string]any{
+		"board_id": boardChat, "title": "附圖存證貼文", "text": "內文", "photos": []string{photoName},
+	})
+	if code != 201 {
+		t.Fatalf("create post: %d %v", code, postOut)
+	}
+	pid := int64(postOut["id"].(float64))
+	var buf bytes.Buffer
+	if err := runAdminDB(db, []string{"hold", "post", strconv.FormatInt(pid, 10), "警方函調", "--trigger", "authority"}, &buf); err != nil {
+		t.Fatalf("admin hold authority: %v", err)
+	}
+	if code, _ := request(t, "POST", srv.URL+"/api/reports", ben, map[string]any{"kind": "post", "id": pid, "reason": "spam"}); code != 204 {
+		t.Fatalf("report post: %d", code)
+	}
+	var rid int64
+	_ = db.QueryRow(`SELECT id FROM reports WHERE target_id = ? ORDER BY id DESC LIMIT 1`, pid).Scan(&rid)
+	if err := runAdminDB(db, []string{"dismiss", strconv.FormatInt(rid, 10)}, &buf); err != nil {
+		t.Fatalf("admin dismiss: %v", err)
+	}
+	var heldUntil sql.NullString
+	_ = db.QueryRow(`SELECT held_until FROM media WHERE name = ?`, photoName).Scan(&heldUntil)
+	if !heldUntil.Valid || heldUntil.String == "" {
+		t.Fatalf("authority legal hold on media %s was wiped by admin dismiss", photoName)
+	}
+
+	// 2. High：admin revoke 主動撤銷的案件不可再申訴
+	if err := runAdminDB(db, []string{"action", "aud_amy", "規則 1", "warn", "測試警告"}, &buf); err != nil {
+		t.Fatalf("admin warn: %v", err)
+	}
+	var warnLogID int64
+	_ = db.QueryRow(`SELECT id FROM moderation_logs WHERE action = 'warn' ORDER BY id DESC LIMIT 1`).Scan(&warnLogID)
+	if err := runAdminDB(db, []string{"revoke", strconv.FormatInt(warnLogID, 10), "主動撤銷"}, &buf); err != nil {
+		t.Fatalf("admin revoke warn: %v", err)
+	}
+	_, appealItems := requestList(t, "GET", srv.URL+"/api/me/appeals", amy)
+	for _, it := range appealItems {
+		if int64(it["log_id"].(float64)) == warnLogID && it["can_appeal"].(bool) {
+			t.Fatalf("revoked log must not be appealable: %v", it)
+		}
+	}
+	if code, _ := request(t, "POST", srv.URL+"/api/appeals", amy, map[string]any{"log_id": warnLogID, "reason": "想重送申訴"}); code != 409 {
+		t.Fatalf("appealing revoked log: want 409, got %d", code)
+	}
+	var mlStatus, mlResolution string
+	_ = db.QueryRow(`SELECT appeal_status, resolution FROM moderation_logs WHERE id = ?`, warnLogID).Scan(&mlStatus, &mlResolution)
+	if mlStatus != "revoked" || mlResolution != "主動撤銷" {
+		t.Fatalf("moderation_logs after revoke: status=%q resolution=%q", mlStatus, mlResolution)
+	}
+
+	// 3. High：刪除「暫時隱藏中」的留言須清掉 hidden_at 並讓父貼文 replies 歸零、不留幽靈隱藏殼
+	code, repOut := request(t, "POST", srv.URL+fmt.Sprintf("/api/forum/posts/%d/replies", pid), ben, map[string]any{"text": "暫時隱藏留言"})
+	if code != 201 {
+		t.Fatalf("create reply: %d %v", code, repOut)
+	}
+	repID := int64(repOut["id"].(float64))
+	if err := runAdminDB(db, []string{"hide", strconv.FormatInt(repID, 10), "人工暫隱"}, &buf); err != nil {
+		t.Fatalf("admin hide: %v", err)
+	}
+	if code, _ := request(t, "DELETE", srv.URL+fmt.Sprintf("/api/forum/posts/%d", repID), ben, nil); code != 204 {
+		t.Fatalf("delete hidden reply: want 204, got %d", code)
+	}
+	var hidAt sql.NullString
+	var pReplies int
+	_ = db.QueryRow(`SELECT hidden_at FROM forum_posts WHERE id = ?`, repID).Scan(&hidAt)
+	_ = db.QueryRow(`SELECT replies FROM forum_posts WHERE id = ?`, pid).Scan(&pReplies)
+	if hidAt.Valid || pReplies != 0 {
+		t.Fatalf("deleted hidden reply left dirty state: hidden_at=%v parent.replies=%d", hidAt, pReplies)
+	}
+	_, repsAfter := request(t, "GET", srv.URL+fmt.Sprintf("/api/forum/posts/%d/replies", pid), "", nil)
+	if posts, _ := repsAfter["posts"].([]any); len(posts) != 0 {
+		t.Fatalf("deleted hidden reply still visible as ghost: %v", posts)
+	}
+
+	// 4. 合併回覆通知後刪除最新回覆，不可抹掉先前他人的未讀通知
+	code, r1Out := request(t, "POST", srv.URL+fmt.Sprintf("/api/forum/posts/%d/replies", pid), ben, map[string]any{"text": "第一則回覆"})
+	if code != 201 {
+		t.Fatalf("r1: %d", code)
+	}
+	code, r2Out := request(t, "POST", srv.URL+fmt.Sprintf("/api/forum/posts/%d/replies", pid), cat, map[string]any{"text": "第二則回覆"})
+	if code != 201 {
+		t.Fatalf("r2: %d", code)
+	}
+	r2ID := int64(r2Out["id"].(float64))
+	_ = r1Out
+	if code, _ := request(t, "DELETE", srv.URL+fmt.Sprintf("/api/forum/posts/%d", r2ID), cat, nil); code != 204 {
+		t.Fatalf("delete r2: %d", code)
+	}
+	var replyNotifs int
+	_ = db.QueryRow(`SELECT count(*) FROM notifications WHERE user_id = ? AND kind = 'reply' AND post_id = ?`, userID(t, srv, amy), pid).Scan(&replyNotifs)
+	if replyNotifs != 1 {
+		t.Fatalf("deleting latest merged reply erased earlier reply notification: count=%d", replyNotifs)
+	}
+
+	// 5. 未登入訪客用整數 ID 開啟「已移除且 0 回覆」的貼文與留言端點須回 200（支援 Universal Link），已刪除孤兒仍回 404
+	code, pRemOut := request(t, "POST", srv.URL+"/api/forum/posts", amy, map[string]any{"board_id": boardChat, "title": "發錯版貼文", "text": "內文"})
+	if code != 201 {
+		t.Fatalf("create wrong-board post: %d", code)
+	}
+	pRemID := int64(pRemOut["id"].(float64))
+	// 先建一則重大檢舉（抓三項存證），再用 wrong-board 處理：應剝除該檢舉存證的 dedup_key 與 write_ips
+	if code, _ := request(t, "POST", srv.URL+"/api/reports", ben, map[string]any{"kind": "post", "id": pRemID, "reason": "violence"}); code != 204 {
+		t.Fatalf("urgent report on wrong-board post: %d", code)
+	}
+	var wbRid int64
+	_ = db.QueryRow(`SELECT id FROM reports WHERE target_id = ? ORDER BY id DESC LIMIT 1`, pRemID).Scan(&wbRid)
+	if err := runAdminDB(db, []string{"wrong-board", strconv.FormatInt(wbRid, 10)}, &buf); err != nil {
+		t.Fatalf("admin wrong-board: %v", err)
+	}
+	var wbSnap string
+	var wbDedup []byte
+	_ = db.QueryRow(`SELECT snapshot_json, dedup_key FROM legal_holds WHERE trigger_kind = 'report' AND target_id = ? ORDER BY id DESC LIMIT 1`, pRemID).Scan(&wbSnap, &wbDedup)
+	if len(wbDedup) != 0 || strings.Contains(wbSnap, "write_ips") {
+		t.Fatalf("wrong-board did not strip serious evidence: dedupLen=%d snap=%s", len(wbDedup), wbSnap)
+	}
+	if code, shell := request(t, "GET", srv.URL+fmt.Sprintf("/api/forum/posts/%d", pRemID), "", nil); code != 200 || shell["state"] != "removed" {
+		t.Fatalf("guest numeric removed post: want 200 removed, got %d %v", code, shell)
+	}
+	if code, _ := request(t, "GET", srv.URL+fmt.Sprintf("/api/forum/posts/%d/replies", pRemID), "", nil); code != 200 {
+		t.Fatalf("guest numeric removed post replies: want 200, got %d", code)
+	}
+
+	// wrong-board 不可對已刪除貼文執行
+	code, pDelOut := request(t, "POST", srv.URL+"/api/forum/posts", amy, map[string]any{"board_id": boardChat, "title": "先被檢舉後刪除", "text": "內文"})
+	if code != 201 {
+		t.Fatalf("create del post: %d", code)
+	}
+	pDelID := int64(pDelOut["id"].(float64))
+	if code, _ := request(t, "POST", srv.URL+"/api/reports", ben, map[string]any{"kind": "post", "id": pDelID, "reason": "wrong_board"}); code != 204 {
+		t.Fatalf("report del post: %d", code)
+	}
+	var delRid int64
+	_ = db.QueryRow(`SELECT id FROM reports WHERE target_id = ? ORDER BY id DESC LIMIT 1`, pDelID).Scan(&delRid)
+	if code, _ := request(t, "DELETE", srv.URL+fmt.Sprintf("/api/forum/posts/%d", pDelID), amy, nil); code != 204 {
+		t.Fatalf("delete pDel: %d", code)
+	}
+	if err := runAdminDB(db, []string{"wrong-board", strconv.FormatInt(delRid, 10)}, &buf); err == nil {
+		t.Fatalf("wrong-board on deleted post should fail")
+	}
+
+	// 6. 永久停權立即清除該帳號送出的回覆（含連發合併通知）；雙重停權只撤銷一筆仍維持停權
+	code, pSuspOut := request(t, "POST", srv.URL+"/api/forum/posts", amy, map[string]any{"board_id": boardChat, "title": "測試停權清通知", "text": "內文"})
+	if code != 201 {
+		t.Fatalf("create pSusp: %d", code)
+	}
+	pSuspID := int64(pSuspOut["id"].(float64))
+	if code, _ := request(t, "POST", srv.URL+fmt.Sprintf("/api/forum/posts/%d/replies", pSuspID), ben, map[string]any{"text": "騷擾一"}); code != 201 {
+		t.Fatalf("ben reply 1: %d", code)
+	}
+	if code, _ := request(t, "POST", srv.URL+fmt.Sprintf("/api/forum/posts/%d/replies", pSuspID), ben, map[string]any{"text": "騷擾二"}); code != 201 {
+		t.Fatalf("ben reply 2: %d", code)
+	}
+	if err := runAdminDB(db, []string{"action", "aud_ben", "規則 12", "suspend", "第一次停權"}, &buf); err != nil {
+		t.Fatalf("first suspend: %v", err)
+	}
+	var amyNotifsAfterSusp int
+	_ = db.QueryRow(`SELECT count(*) FROM notifications WHERE user_id = ? AND kind = 'reply' AND post_id = ?`, userID(t, srv, amy), pSuspID).Scan(&amyNotifsAfterSusp)
+	if amyNotifsAfterSusp != 0 {
+		t.Fatalf("suspending author did not purge victim's reply notifications: %d", amyNotifsAfterSusp)
+	}
+	var suspLog1 int64
+	_ = db.QueryRow(`SELECT id FROM moderation_logs WHERE action = 'suspend' ORDER BY id DESC LIMIT 1`).Scan(&suspLog1)
+	if err := runAdminDB(db, []string{"action", "aud_ben", "規則 11", "suspend", "第二次停權"}, &buf); err != nil {
+		t.Fatalf("second suspend: %v", err)
+	}
+	var suspLog2 int64
+	_ = db.QueryRow(`SELECT id FROM moderation_logs WHERE action = 'suspend' ORDER BY id DESC LIMIT 1`).Scan(&suspLog2)
+	if err := runAdminDB(db, []string{"revoke", strconv.FormatInt(suspLog2, 10), "撤銷第二筆"}, &buf); err != nil {
+		t.Fatalf("revoke second suspend: %v", err)
+	}
+	var stillSusp sql.NullString
+	var curSuspLog sql.NullInt64
+	_ = db.QueryRow(`SELECT suspended_at, suspend_log_id FROM users WHERE handle = 'aud_ben'`).Scan(&stillSusp, &curSuspLog)
+	if !stillSusp.Valid || !curSuspLog.Valid || curSuspLog.Int64 != suspLog1 {
+		t.Fatalf("revoking second suspend wrongly unsuspended user with standing first suspend: susp=%v log=%v want=%d", stillSusp, curSuspLog, suspLog1)
+	}
+	if err := runAdminDB(db, []string{"revoke", strconv.FormatInt(suspLog1, 10), "撤銷第一筆"}, &buf); err != nil {
+		t.Fatalf("revoke first suspend: %v", err)
+	}
+	_ = db.QueryRow(`SELECT suspended_at FROM users WHERE handle = 'aud_ben'`).Scan(&stillSusp)
+	if stillSusp.Valid {
+		t.Fatalf("revoking all suspends should unsuspend user")
+	}
+
+	// 7. ban-deleted 拒絕仍在 users 裡的帳號，刪帳後會自動結案未處理檢舉並拒絕重複 ban-deleted
+	if code, _ := request(t, "POST", srv.URL+"/api/reports", cat, map[string]any{"kind": "post", "id": pid, "reason": "csae"}); code != 204 {
+		t.Fatalf("csae report: %d", code)
+	}
+	var csaeHold int64
+	_ = db.QueryRow(`SELECT id FROM legal_holds WHERE trigger_kind = 'report' AND target_id = ? AND dedup_key IS NOT NULL ORDER BY id DESC LIMIT 1`, pid).Scan(&csaeHold)
+	if err := runAdminDB(db, []string{"ban-deleted", strconv.FormatInt(csaeHold, 10), "規則 11", "帳號還在就呼叫"}, &buf); err == nil {
+		t.Fatalf("ban-deleted should fail while user still exists")
+	}
+	if code, _ := request(t, "DELETE", srv.URL+"/api/me", amy, map[string]any{"recovery": amyRec}); code != 204 {
+		t.Fatalf("delete amy: %d", code)
+	}
+	if err := runAdminDB(db, []string{"ban-deleted", strconv.FormatInt(csaeHold, 10), "規則 11", "刪帳追認"}, &buf); err != nil {
+		t.Fatalf("ban-deleted after account delete: %v", err)
+	}
+	var openAfterBan int
+	_ = db.QueryRow(`SELECT count(*) FROM reports WHERE target_id = ? AND resolved_at IS NULL`, pid).Scan(&openAfterBan)
+	if openAfterBan != 0 {
+		t.Fatalf("ban-deleted did not resolve open reports: %d", openAfterBan)
+	}
+	if err := runAdminDB(db, []string{"ban-deleted", strconv.FormatInt(csaeHold, 10), "規則 11", "重複追認"}, &buf); err == nil {
+		t.Fatalf("duplicate ban-deleted should fail instead of overwriting case_code")
+	}
+}
+
+func TestAuditFixesSecurityAndParsing(t *testing.T) {
+	// 1. High：stripJPEGMetadata 須清除漸進式掃描之間的 APP1、非 ICC 的 APP2（MPF）以及 EOI 尾端夾帶檔，同時保留 ICC_PROFILE
+	var jpgBuf bytes.Buffer
+	_ = jpeg.Encode(&jpgBuf, image.NewRGBA(image.Rect(0, 0, 16, 16)), nil)
+	baseJPG := jpgBuf.Bytes()
+	if len(baseJPG) < 4 || baseJPG[len(baseJPG)-2] != 0xff || baseJPG[len(baseJPG)-1] != 0xd9 {
+		t.Fatalf("unexpected encoded JPEG shape")
+	}
+	iccPayload := append([]byte("ICC_PROFILE\x00"), []byte{1, 1, 'P', '3'}...)
+	iccSeg := append([]byte{0xff, 0xe2, byte((len(iccPayload) + 2) >> 8), byte(len(iccPayload) + 2)}, iccPayload...)
+	mpfPayload := []byte("MPF\x00TRAILER_PTR")
+	mpfSeg := append([]byte{0xff, 0xe2, byte((len(mpfPayload) + 2) >> 8), byte(len(mpfPayload) + 2)}, mpfPayload...)
+	midExifPayload := []byte("Exif\x00\x00GPS_MID_SCAN")
+	midExifSeg := append([]byte{0xff, 0xe1, byte((len(midExifPayload) + 2) >> 8), byte(len(midExifPayload) + 2)}, midExifPayload...)
+	trailingMPF := append([]byte{0xff, 0xd8, 0xff, 0xe1, 0x00, 0x10}, []byte("Exif\x00\x00GPS_END!!")...)
+
+	crafted := make([]byte, 0, len(baseJPG)+128)
+	crafted = append(crafted, 0xff, 0xd8)
+	crafted = append(crafted, iccSeg...)
+	crafted = append(crafted, mpfSeg...)
+	crafted = append(crafted, baseJPG[2:len(baseJPG)-2]...) // 含 SOS 與掃描資料，到 EOI 前
+	crafted = append(crafted, midExifSeg...)                // 模擬多掃描區段之間或 EOI 前夾帶 EXIF
+	crafted = append(crafted, 0xff, 0xd9)                   // EOI
+	crafted = append(crafted, trailingMPF...)               // 模擬 Ultra HDR／MPF 尾端副圖
+
+	cleaned, ok := stripJPEGMetadata(crafted)
+	if !ok {
+		t.Fatalf("stripJPEGMetadata rejected valid crafted JPEG")
+	}
+	if !bytes.Contains(cleaned, []byte("ICC_PROFILE\x00")) {
+		t.Fatalf("ICC_PROFILE should be preserved")
+	}
+	for _, forbidden := range []string{"MPF", "GPS_MID_SCAN", "GPS_END!!"} {
+		if bytes.Contains(cleaned, []byte(forbidden)) {
+			t.Fatalf("stripJPEGMetadata leaked %q", forbidden)
+		}
+	}
+	if _, format, err := image.DecodeConfig(bytes.NewReader(cleaned)); err != nil || format != "jpeg" {
+		t.Fatalf("cleaned JPEG failed DecodeConfig: %v %q", err, format)
+	}
+	// 缺少 EOI 的截斷 JPEG 必須拒收
+	if _, ok := stripJPEGMetadata(baseJPG[:len(baseJPG)-2]); ok {
+		t.Fatalf("truncated JPEG without EOI should be rejected")
+	}
+
+	// 2. Medium：webURLPattern 不可吃掉全形標點後的中文字與 @mention，同時保留網址中的中文路徑
+	sample := "詳見https://www.cna.com.tw/news/123，請問@alice怎麼看？"
+	if ms := extractMentions(sample); len(ms) != 1 || ms[0] != "alice" {
+		t.Fatalf("extractMentions lost @alice after full-width comma: %v", ms)
+	}
+	htmlOut := string(linkify(sample, []string{"alice"}))
+	if !strings.Contains(htmlOut, `href="https://www.cna.com.tw/news/123"`) || !strings.Contains(htmlOut, `href="/@alice">@alice</a>`) {
+		t.Fatalf("linkify mishandled URL + full-width punctuation + mention: %s", htmlOut)
+	}
+	wikiHTML := string(linkify("參考 https://zh.wikipedia.org/wiki/台灣！"))
+	if !strings.Contains(wikiHTML, `href="https://zh.wikipedia.org/wiki/台灣"`) {
+		t.Fatalf("linkify broke Unicode URL path: %s", wikiHTML)
+	}
+
+	// 3. Medium：clientIP 取最右側合法 IP，拒收偽造字串
+	r1 := httptest.NewRequest("GET", "/", nil)
+	r1.RemoteAddr = "127.0.0.1:54321"
+	r1.Header.Set("X-Forwarded-For", "spoofed-junk, 203.0.113.5")
+	if got := clientIP(r1); got != "203.0.113.5" {
+		t.Fatalf("clientIP rightmost valid: want 203.0.113.5, got %q", got)
+	}
+	r2 := httptest.NewRequest("GET", "/", nil)
+	r2.RemoteAddr = "127.0.0.1:54321"
+	r2.Header.Set("X-Forwarded-For", "198.51.100.1, 203.0.113.9")
+	if got := clientIP(r2); got != "203.0.113.9" {
+		t.Fatalf("clientIP two IPs: want 203.0.113.9, got %q", got)
+	}
+	r3 := httptest.NewRequest("GET", "/", nil)
+	r3.RemoteAddr = "127.0.0.1:54321"
+	r3.Header.Set("X-Forwarded-For", "not-an-ip")
+	if got := clientIP(r3); got != "127.0.0.1" {
+		t.Fatalf("clientIP invalid xff fallback: want 127.0.0.1, got %q", got)
+	}
+
+	// 4. Medium：createAccount 重試快取在重換備用碼後立即失效
+	srv, _ := testServer(t, loose)
+	tk := passportTicketFor(t, srv, nextTaiwanID())
+	clientRec, _ := newRecovery()
+	code, created := request(t, "POST", srv.URL+"/api/accounts", "", map[string]any{
+		"ticket": tk, "handle": "idem_user", "recovery": clientRec, "accepted_terms": true,
+	})
+	if code != 201 {
+		t.Fatalf("create with client recovery: %d %v", code, created)
+	}
+	tok := created["token"].(string)
+	// 重試同組 (ticket, recovery) 應成功（斷線冪等）
+	if code, _ := request(t, "POST", srv.URL+"/api/accounts", "", map[string]any{
+		"ticket": tk, "handle": "idem_user", "recovery": clientRec, "accepted_terms": true,
+	}); code != 201 {
+		t.Fatalf("idempotent retry before rotation: want 201, got %d", code)
+	}
+	// 重換備用碼後，舊 (ticket, old_recovery) 不可再換發 session
+	if code, _ := request(t, "POST", srv.URL+"/api/me/recovery", tok, map[string]any{"recovery": clientRec}); code != 200 {
+		t.Fatalf("rotate recovery: %d", code)
+	}
+	if code, _ := request(t, "POST", srv.URL+"/api/accounts", "", map[string]any{
+		"ticket": tk, "handle": "idem_user", "recovery": clientRec, "accepted_terms": true,
+	}); code != 403 {
+		t.Fatalf("replay after rotateRecovery should fail 403, got %d", code)
+	}
+
+	// 5. High：throttle 上限保護與 prune 回收
+	th := newThrottle()
+	for i := range maxThrottleKeys {
+		if !th.allow(fmt.Sprintf("ip:%d", i), 1, time.Hour) {
+			t.Fatalf("throttle rejected before cap at %d", i)
+		}
+	}
+	if th.allow("ip:overflow", 1, time.Hour) {
+		t.Fatalf("throttle should fail closed when saturated at maxThrottleKeys")
+	}
+	th.mu.Lock()
+	past := time.Now().Add(-time.Minute)
+	for k := range th.hits {
+		th.hits[k] = []time.Time{past}
+	}
+	th.mu.Unlock()
+	th.prune()
+	if len(th.hits) != 0 || th.peak != 0 {
+		t.Fatalf("throttle prune did not compact map: len=%d peak=%d", len(th.hits), th.peak)
+	}
+}
+
+func TestExportMeFullAndPrivacyBoundary(t *testing.T) {
+	srv, db := testServer(t, loose)
+	amy, amyRec := signUp(t, srv, "exp_amy")
+	bob, _ := signUp(t, srv, "exp_bob")
+
+	// Amy 新增通行密鑰、調整偏好設定
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	pkID := []byte("pk_export_00001")
+	ch := challengeFrom(t, srv.URL+"/api/me/passkeys/options", amy, map[string]string{"recovery": amyRec})
+	if code, out := request(t, "POST", srv.URL+"/api/me/passkeys", amy, map[string]any{
+		"id": pkID, "client_data": clientData("webauthn.create", ch, "https://taishe.tw"), "attestation": attestation(key, pkID, authHead("taishe.tw", 0x5d)), "label": "iPhone",
+	}); code != 204 {
+		t.Fatalf("add passkey: %d %v", code, out)
+	}
+	if code, out := request(t, "PATCH", srv.URL+"/api/me", amy, map[string]any{"notify_like": false}); code != 200 {
+		t.Fatalf("update prefs: %d %v", code, out)
+	}
+
+	// Amy 發文，Bob 按愛心後 Amy 編輯一次（跳過 5 分鐘無互動寬限期，留下公開編輯紀錄）
+	_, pAmy := request(t, "POST", srv.URL+"/api/forum/posts", amy, map[string]any{"board_id": 3, "title": "初版標題", "text": "初版內文"})
+	amyPostID := int64(pAmy["id"].(float64))
+	request(t, "PUT", fmt.Sprintf("%s/api/forum/posts/%d/like", srv.URL, amyPostID), bob, nil)
+	if code, out := request(t, "PATCH", fmt.Sprintf("%s/api/forum/posts/%d", srv.URL, amyPostID), amy, map[string]any{"title": "二版標題", "text": "二版內文"}); code != 200 {
+		t.Fatalf("edit post: %d %v", code, out)
+	}
+
+	// Bob 發兩篇文：Amy 都按愛心並靜音第一篇；第二篇隨後由 Bob 刪除（不得出現在 Amy 匯出裡）
+	_, pBob1 := request(t, "POST", srv.URL+"/api/forum/posts", bob, map[string]any{"board_id": 3, "title": "Bob 公開文", "text": "保留公開"})
+	bobPost1 := int64(pBob1["id"].(float64))
+	_, pBob2 := request(t, "POST", srv.URL+"/api/forum/posts", bob, map[string]any{"board_id": 3, "title": "Bob 已刪文", "text": "不該外洩的已刪內容"})
+	bobPost2 := int64(pBob2["id"].(float64))
+	request(t, "PUT", fmt.Sprintf("%s/api/forum/posts/%d/like", srv.URL, bobPost1), amy, nil)
+	request(t, "PUT", fmt.Sprintf("%s/api/forum/posts/%d/like", srv.URL, bobPost2), amy, nil)
+	request(t, "PUT", fmt.Sprintf("%s/api/forum/posts/%d/mute", srv.URL, bobPost1), amy, nil)
+	if code, out := request(t, "DELETE", fmt.Sprintf("%s/api/forum/posts/%d", srv.URL, bobPost2), bob, nil); code != 204 {
+		t.Fatalf("delete bob post2: %d %v", code, out)
+	}
+
+	// Amy 檢舉 Bob，Bob 也反過來檢舉 Amy（Amy 匯出只能看到自己送出的檢舉，絕不可看到 Bob 檢舉自己）
+	if code, out := request(t, "POST", srv.URL+"/api/reports", amy, map[string]any{"kind": "post", "id": bobPost1, "reason": "wrong_board", "note": "Amy 的檢舉備註"}); code != 204 {
+		t.Fatalf("amy report: %d %v", code, out)
+	}
+	if code, out := request(t, "POST", srv.URL+"/api/reports", bob, map[string]any{"kind": "post", "id": amyPostID, "reason": "harassment", "note": "Bob 秘密檢舉 Amy"}); code != 204 {
+		t.Fatalf("bob report: %d %v", code, out)
+	}
+
+	// 寫入一筆 Amy 的處置紀錄、申訴與系統通知
+	var amyID int64
+	_ = db.QueryRow(`SELECT id FROM users WHERE handle = 'exp_amy'`).Scan(&amyID)
+	resLog, err := db.Exec(`INSERT INTO moderation_logs (case_code, target_user_id, target_post_id, board_name, rule, action, summary, appeal_status, created_at) VALUES ('2026-9901', ?, ?, '閒聊', '規則 3', 'warn', '匯出測試警告', 'pending', ?)`, amyID, amyPostID, now())
+	if err != nil {
+		t.Fatalf("insert moderation log: %v", err)
+	}
+	logID, _ := resLog.LastInsertId()
+	if _, err := db.Exec(`INSERT INTO appeals (log_id, user_id, reason, status, created_at) VALUES (?, ?, '我認為沒有違規', 'pending', ?)`, logID, amyID, now()); err != nil {
+		t.Fatalf("insert appeal: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO notifications (user_id, kind, title, body, pinned, counted, created_at) VALUES (?, 'system', '站務通知', '匯出通知內文', 1, 1, ?)`, amyID, now()); err != nil {
+		t.Fatalf("insert notification: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO passport_attempts (result, owner, at) VALUES ('taken', ?, ?)`, amyID, now()); err != nil {
+		t.Fatalf("insert passport attempt: %v", err)
+	}
+
+	code, exp := request(t, "GET", srv.URL+"/api/me/export", amy, nil)
+	if code != 200 {
+		t.Fatalf("export status: %d %v", code, exp)
+	}
+
+	acct := exp["account"].(map[string]any)
+	if acct["notify_like"] != false || acct["passport_expiry"] == "" || acct["terms_version"] == "" {
+		t.Fatalf("account metadata missing: %v", acct)
+	}
+	if passkeys := exp["passkeys"].([]any); len(passkeys) != 1 || passkeys[0].(map[string]any)["label"] != "iPhone" {
+		t.Fatalf("passkeys mismatch: %v", passkeys)
+	}
+	if attempts := exp["passport_attempts"].([]any); len(attempts) != 1 || attempts[0].(map[string]any)["result"] != "taken" {
+		t.Fatalf("passport_attempts mismatch: %v", attempts)
+	}
+	if muted := exp["muted_posts"].([]any); len(muted) != 1 || int64(muted[0].(float64)) != bobPost1 {
+		t.Fatalf("muted_posts mismatch: %v", muted)
+	}
+	posts := exp["posts"].([]any)
+	if len(posts) != 1 || len(posts[0].(map[string]any)["edits"].([]any)) != 1 {
+		t.Fatalf("posts edits mismatch: %v", posts)
+	}
+	likes := exp["likes"].([]any)
+	if len(likes) != 1 || int64(likes[0].(map[string]any)["post_id"].(float64)) != bobPost1 {
+		t.Fatalf("likes should only include active post: %v", likes)
+	}
+	reports := exp["reports"].([]any)
+	if len(reports) != 1 || reports[0].(map[string]any)["note"] != "Amy 的檢舉備註" {
+		t.Fatalf("reports should only include user's own reports: %v", reports)
+	}
+	mods := exp["moderation"].([]any)
+	if len(mods) != 1 || mods[0].(map[string]any)["case_code"] != "2026-9901" || mods[0].(map[string]any)["appeal"].(map[string]any)["reason"] != "我認為沒有違規" {
+		t.Fatalf("moderation/appeal mismatch: %v", mods)
+	}
+	notifs := exp["notifications"].([]any)
+	if len(notifs) == 0 {
+		t.Fatalf("notifications should not be empty")
+	}
+
+	raw, _ := json.Marshal(exp)
+	text := string(raw)
+	for _, forbidden := range []string{"Bob 秘密檢舉 Amy", "不該外洩的已刪內容", "dedup_key", "recovery_hash", "credential", "token_hash"} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("export leaked forbidden string %q", forbidden)
+		}
+	}
+}
+
+func TestOpenStatsRanges(t *testing.T) {
+	srv, db := testServer(t, loose)
+	amy, _ := signUp(t, srv, "open_amy")
+	bob, _ := signUp(t, srv, "open_bob")
+	_, _ = signUp(t, srv, "open_cat")
+
+	// 將三位使用者與貼文分散在 400 天前、60 天前與今天（含跨台北午夜 16:30Z）
+	loc := time.FixedZone("Asia/Taipei", 8*60*60)
+	nowTP := time.Now().In(loc)
+	todayTP := time.Date(nowTP.Year(), nowTP.Month(), nowTP.Day(), 0, 30, 0, 0, loc) // UTC 前一天 16:30Z
+	d400 := todayTP.AddDate(0, 0, -400).UTC().Format(time.RFC3339)
+	d60 := todayTP.AddDate(0, 0, -60).UTC().Format(time.RFC3339)
+	dToday := todayTP.UTC().Format(time.RFC3339)
+
+	_, _ = db.Exec(`UPDATE users SET created_at = ? WHERE handle = 'open_amy'`, d400)
+	_, _ = db.Exec(`UPDATE users SET created_at = ? WHERE handle = 'open_bob'`, d60)
+	_, _ = db.Exec(`UPDATE users SET created_at = ? WHERE handle = 'open_cat'`, dToday)
+
+	_, p1 := request(t, "POST", srv.URL+"/api/forum/posts", amy, map[string]any{"board_id": 3, "title": "一年前貼文", "text": "內文"})
+	_, p2 := request(t, "POST", srv.URL+"/api/forum/posts", bob, map[string]any{"board_id": 3, "title": "兩個月前貼文", "text": "內文"})
+	p1ID := int64(p1["id"].(float64))
+	p2ID := int64(p2["id"].(float64))
+	_, r1 := request(t, "POST", fmt.Sprintf("%s/api/forum/posts/%d/replies", srv.URL, p2ID), amy, map[string]any{"text": "今天留言"})
+	r1ID := int64(r1["id"].(float64))
+	_, _ = db.Exec(`UPDATE forum_posts SET created_at = ? WHERE id = ?`, d400, p1ID)
+	_, _ = db.Exec(`UPDATE forum_posts SET created_at = ? WHERE id = ?`, d60, p2ID)
+	_, _ = db.Exec(`UPDATE forum_posts SET created_at = ? WHERE id = ?`, dToday, r1ID)
+
+	s := &server{db: db, caps: loose}
+	stats, err := s.loadOpenStats()
+	if err != nil {
+		t.Fatalf("loadOpenStats: %v", err)
+	}
+	if stats.TotalUsers != 3 || stats.Users30d != 1 || stats.TotalPosts != 2 || stats.TotalReplies != 1 || stats.Posts30d != 0 || stats.Replies30d != 1 {
+		t.Fatalf("open summary mismatch: %+v", stats)
+	}
+	var ranges map[string]webOpenRange
+	if err := json.Unmarshal([]byte(stats.DaysJSON), &ranges); err != nil {
+		t.Fatalf("unmarshal DaysJSON: %v", err)
+	}
+	r30 := ranges["30d"]
+	if r30.Granularity != "day" || len(r30.Points) != 30 || r30.Points[0].CumUsers != 2 || r30.Points[len(r30.Points)-1].CumUsers != 3 {
+		t.Fatalf("30d mismatch: gran=%s len=%d first=%+v last=%+v", r30.Granularity, len(r30.Points), r30.Points[0], r30.Points[len(r30.Points)-1])
+	}
+	r3m := ranges["3m"]
+	if r3m.Granularity != "week" || r3m.UsersAdded != 2 || r3m.PostsAdded != 1 || r3m.RepliesAdded != 1 || r3m.Points[len(r3m.Points)-1].CumUsers != 3 {
+		t.Fatalf("3m mismatch: %+v", r3m)
+	}
+	r1y := ranges["1y"]
+	if r1y.Granularity != "month" || r1y.UsersAdded != 2 || r1y.PostsAdded != 1 || r1y.RepliesAdded != 1 || r1y.Points[len(r1y.Points)-1].CumUsers != 3 {
+		t.Fatalf("1y mismatch: %+v", r1y)
+	}
+	rAll := ranges["all"]
+	if rAll.Granularity != "month" || rAll.UsersAdded != 3 || rAll.PostsAdded != 2 || rAll.RepliesAdded != 1 || rAll.Points[len(rAll.Points)-1].CumUsers != 3 {
+		t.Fatalf("all mismatch: %+v", rAll)
+	}
+}
+
+func TestModerationCasesTransparencyAndMutedAppeal(t *testing.T) {
+	srv, db := testServer(t, loose)
+	amy, _ := signUp(t, srv, "case_amy")
+	bob, _ := signUp(t, srv, "case_bob")
+
+	_, post := request(t, "POST", srv.URL+"/api/forum/posts", bob, map[string]any{"board_id": 4, "title": "公共議題討論", "text": "正文內容"})
+	postID := int64(post["id"].(float64))
+	_, rep := request(t, "POST", fmt.Sprintf("%s/api/forum/posts/%d/replies", srv.URL, postID), amy, map[string]any{"text": "第一則留言"})
+	repID := int64(rep["id"].(float64))
+	_, rep2 := request(t, "POST", fmt.Sprintf("%s/api/forum/posts/%d/replies", srv.URL, postID), amy, map[string]any{"text": "第二則留言"})
+	rep2ID := int64(rep2["id"].(float64))
+
+	var buf bytes.Buffer
+	// 第 1 次：規則 3 初犯警告（留言）
+	if err := runAdminDB(db, []string{"action", "case_amy", "規則 3：人身攻擊", "auto", "於討論串以辱罵字眼羞辱他人", "--post", strconv.FormatInt(repID, 10)}, &buf); err != nil {
+		t.Fatalf("first warn: %v", err)
+	}
+	var log1ID int64
+	var code1, kind1, basis1 string
+	if err := db.QueryRow(`SELECT id, case_code, target_kind, basis FROM moderation_logs ORDER BY id DESC LIMIT 1`).Scan(&log1ID, &code1, &kind1, &basis1); err != nil {
+		t.Fatalf("query log1: %v", err)
+	}
+	taipeiYear := time.Now().UTC().Add(8 * time.Hour).Year()
+	if code1 != fmt.Sprintf("%d-0001", taipeiYear) || kind1 != "reply" || basis1 != "初犯，依條款起點（第 1 階）" {
+		t.Fatalf("log1 mismatch: code=%q kind=%q basis=%q", code1, kind1, basis1)
+	}
+
+	// 第 2 次：規則 3 再犯 → 依階梯禁言 1 天（第 2 階）
+	buf.Reset()
+	if err := runAdminDB(db, []string{"action", "case_amy", "規則 3：人身攻擊", "auto", "再次針對特定個人惡意羞辱", "--post", strconv.FormatInt(rep2ID, 10)}, &buf); err != nil {
+		t.Fatalf("second mute_1d: %v", err)
+	}
+	var log2ID int64
+	var code2, basis2 string
+	if err := db.QueryRow(`SELECT id, case_code, basis FROM moderation_logs ORDER BY id DESC LIMIT 1`).Scan(&log2ID, &code2, &basis2); err != nil {
+		t.Fatalf("query log2: %v", err)
+	}
+	if code2 != fmt.Sprintf("%d-0002", taipeiYear) || basis2 != "近 12 個月第 2 次有效違規，依累計階梯進至第 2 階" {
+		t.Fatalf("log2 mismatch: code=%q basis=%q", code2, basis2)
+	}
+
+	// 禁言期間應無法發文，但仍可在 App 內查詢處置紀錄並送出申訴
+	if code, _ := request(t, "POST", srv.URL+"/api/forum/posts", amy, map[string]any{"board_id": 3, "title": "禁言應擋"}); code != 403 {
+		t.Fatalf("muted user post: want 403, got %d", code)
+	}
+	code, apOut := request(t, "POST", srv.URL+"/api/appeals", amy, map[string]any{"log_id": log2ID, "reason": "這是針對公共政策批評，並非人身攻擊"})
+	if code != 201 {
+		t.Fatalf("muted user appeal: want 201, got %d %v", code, apOut)
+	}
+	appealID := int64(apOut["id"].(float64))
+
+	// 管理者複核駁回並寫入公開覆核理由
+	buf.Reset()
+	if err := runAdminDB(db, []string{"uphold", strconv.FormatInt(appealID, 10), "經覆核確認留言含針對特定個人外貌之辱罵，已超出公共評論範圍，維持原處置。"}, &buf); err != nil {
+		t.Fatalf("uphold appeal: %v", err)
+	}
+
+	// inspect-case 應完整回傳案件與申訴資料
+	buf.Reset()
+	if err := runAdminDB(db, []string{"inspect-case", code2}, &buf); err != nil {
+		t.Fatalf("inspect-case: %v", err)
+	}
+	var inspected map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &inspected); err != nil {
+		t.Fatalf("inspect-case json: %v", err)
+	}
+	cObj := inspected["case"].(map[string]any)
+	if cObj["case_code"] != code2 || cObj["target_kind"] != "reply" || cObj["basis"] != basis2 || cObj["appeal_status"] != "upheld" {
+		t.Fatalf("inspect-case mismatch: %v", cObj)
+	}
+	if inspected["appeal"] == nil {
+		t.Fatalf("inspect-case missing appeal")
+	}
+
+	// /cases 公開頁須完整呈現標的類型、量刑依據與公開覆核理由，且不得洩漏 @帳號
+	res := get(t, srv.URL+"/cases", "")
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	page := string(body)
+	if res.StatusCode != 200 || !strings.Contains(page, code2) || !strings.Contains(page, "留言") || !strings.Contains(page, basis2) || !strings.Contains(page, "申訴駁回，維持原處置") || !strings.Contains(page, "經覆核確認留言含針對特定個人外貌之辱罵") || strings.Contains(page, "case_amy") {
+		t.Fatalf("/cases missing expected fields or leaked handle: status=%d", res.StatusCode)
+	}
+
+	// 主動撤銷 log1 後，/api/me/appeals 須回傳 revoked 與公開理由
+	buf.Reset()
+	if err := runAdminDB(db, []string{"revoke", strconv.FormatInt(log1ID, 10), "經台社主動複查前後文，確認未逾越規範，撤銷警告。"}, &buf); err != nil {
+		t.Fatalf("revoke log1: %v", err)
+	}
+	_, myList := requestList(t, "GET", srv.URL+"/api/me/appeals", amy)
+	foundRevoked := false
+	for _, it := range myList {
+		if int64(it["log_id"].(float64)) == log1ID {
+			if it["appeal_status"] != "revoked" || it["resolution"] != "經台社主動複查前後文，確認未逾越規範，撤銷警告。" || it["basis"] != basis1 || it["target_kind"] != "reply" {
+				t.Fatalf("myAppeals revoked item mismatch: %v", it)
+			}
+			foundRevoked = true
+		}
+	}
+	if !foundRevoked {
+		t.Fatalf("revoked log1 missing from /api/me/appeals")
 	}
 }

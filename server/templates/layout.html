@@ -306,12 +306,12 @@ details.edits li { margin-bottom: .5rem; white-space: pre-wrap; overflow-wrap: a
 <button type="button" class="nav-more-btn" popovertarget="nav-menu">更多<svg class="caret" aria-hidden="true"><use href="#chevron-down"/></svg></button>
 <div id="nav-menu" class="nav-menu" popover>
 <a href="/verify">驗證台灣人</a>
-<a href="/rules">社群規範</a>
 <a href="/guide">使用說明</a>
 <hr>
-<a href="/log">違規處置紀錄</a>
 <a href="/open">公開數據</a>
+<a href="/cases">違規處置紀錄</a>
 <hr>
+<a href="/rules">社群規範</a>
 <a href="/terms">服務條款</a>
 <a href="/privacy">隱私政策</a>
 <hr class="narrow-only">
@@ -355,7 +355,7 @@ details.edits li { margin-bottom: .5rem; white-space: pre-wrap; overflow-wrap: a
 
 {{define "avatar"}}{{if and (eq .State "active") .Author}}<a class="avatar" href="/@{{.Author}}" aria-label="@{{.Author}} 的個人頁">{{if .Avatar}}<img src="/api/media/{{.Avatar}}" alt="">{{else}}<svg aria-hidden="true"><use href="#person"/></svg>{{end}}</a>{{else}}<span class="avatar"><svg aria-hidden="true"><use href="#person"/></svg></span>{{end}}{{end}}
 
-{{define "byline"}}<p class="by">{{if eq .State "active"}}{{if .Author}}<a class="author-link" href="/@{{.Author}}">{{if .AuthorName}}<b>{{.AuthorName}}</b><span class="handle">@{{.Author}}</span>{{else}}<b>@{{.Author}}</b>{{end}}</a>{{end}}{{if .IsAuthor}}<span class="pill">作者</span>{{end}}{{else if eq .State "removed"}}<span class="gone">{{if eq .RemovedRule "發錯主題版"}}此貼文因發錯主題版已移除{{else if .RemovedRule}}此內容因違反{{.RemovedRule}}已移除{{else}}此內容因違反社群規範已移除{{end}}</span>{{if .RemovedCode}}<a class="removed-link" href="/log?case={{.RemovedCode}}#{{.RemovedCode}}">處置紀錄（{{.RemovedCode}}）</a>{{end}}{{else if eq .State "hidden"}}<span class="gone">此內容目前暫時隱藏審核中</span>{{else if eq .State "suspended"}}<span class="gone">此帳號已停權，內容已隱藏</span>{{else}}<span class="gone">已刪除</span>{{end}}{{with .Board}}<svg class="by-sep" aria-hidden="true"><use href="#chevron"/></svg><a class="board-link" href="/b/{{$.BoardSlug}}">{{template "board-icon" $.BoardSlug}}<span>{{.}}</span></a>{{end}}<a class="when" href="/p/{{.Code}}"><time datetime="{{.CreatedAt}}" title="{{taipeiDateTime .CreatedAt}}">{{ago .CreatedAt}}</time>{{if .EditedAt}}<span class="pill">已編輯</span>{{end}}</a></p>{{end}}
+{{define "byline"}}<p class="by">{{if eq .State "active"}}{{if .Author}}<a class="author-link" href="/@{{.Author}}">{{if .AuthorName}}<b>{{.AuthorName}}</b><span class="handle">@{{.Author}}</span>{{else}}<b>@{{.Author}}</b>{{end}}</a>{{end}}{{if .IsAuthor}}<span class="pill">作者</span>{{end}}{{else if eq .State "removed"}}<span class="gone">{{if eq .RemovedRule "發錯主題版"}}此貼文因發錯主題版已移除{{else if .RemovedRule}}此內容因違反{{.RemovedRule}}已移除{{else}}此內容因違反社群規範已移除{{end}}</span>{{if .RemovedCode}}<a class="removed-link" href="/cases?case={{.RemovedCode}}#{{.RemovedCode}}">處置紀錄（{{.RemovedCode}}）</a>{{end}}{{else if eq .State "hidden"}}<span class="gone">此內容目前暫時隱藏審核中</span>{{else if eq .State "suspended"}}<span class="gone">此帳號已停權，內容已隱藏</span>{{else}}<span class="gone">已刪除</span>{{end}}{{with .Board}}<svg class="by-sep" aria-hidden="true"><use href="#chevron"/></svg><a class="board-link" href="/b/{{$.BoardSlug}}">{{template "board-icon" $.BoardSlug}}<span>{{.}}</span></a>{{end}}<a class="when" href="/p/{{.Code}}"><time datetime="{{.CreatedAt}}" title="{{taipeiDateTime .CreatedAt}}">{{ago .CreatedAt}}</time>{{if .EditedAt}}<span class="pill">已編輯</span>{{end}}</a></p>{{end}}
 
 {{define "row"}}<article class="row">
 {{template "avatar" .}}

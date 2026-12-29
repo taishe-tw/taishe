@@ -124,7 +124,7 @@ func routes(tplDir, assetDir, apiBackend string) http.Handler {
 	mux.HandleFunc("GET /verify/details", func(w http.ResponseWriter, r *http.Request) {
 		render(w, r, verifyDetails, http.StatusOK, page{
 			Title:       "護照驗證完整技術說明｜台社",
-			Description: "詳細說明台社如何靠外交部 CSCA 公鑰驗章、晶片保護鎖（PACE 或 BAC）與加密代碼計算原理、官方指紋核對來源，以及護照驗證的物理與技術限制。",
+			Description: "詳細說明台社如何靠外交部 CSCA 公鑰驗章、已註銷護照離線比對、晶片保護鎖（PACE 或 BAC）與加密代碼計算原理、官方指紋核對來源，以及護照驗證的物理與技術限制。",
 			Style:       "/page.css",
 			Path:        "/verify/details",
 			Current:     "verify",
@@ -249,7 +249,7 @@ func routes(tplDir, assetDir, apiBackend string) http.Handler {
 			`  <url><loc>`+siteOrigin+`/guide</loc></url>`+"\n"+
 			`  <url><loc>`+siteOrigin+`/terms</loc></url>`+"\n"+
 			`  <url><loc>`+siteOrigin+`/privacy</loc></url>`+"\n"+
-			`  <url><loc>`+siteOrigin+`/log</loc></url>`+"\n"+
+			`  <url><loc>`+siteOrigin+`/cases</loc></url>`+"\n"+
 			`  <url><loc>`+siteOrigin+`/open</loc></url>`+"\n"+
 			`  <url><loc>`+siteOrigin+`/contact</loc></url>`+"\n"+
 			`</urlset>`+"\n")
@@ -298,7 +298,7 @@ func routes(tplDir, assetDir, apiBackend string) http.Handler {
 			w.Header().Set("Cache-Control", "public, max-age=0, must-revalidate")
 		case strings.HasPrefix(name, "fonts/"), strings.HasPrefix(name, "vendor/"):
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		case strings.HasPrefix(name, "sky/"), strings.HasPrefix(name, "screens/"), name == "icon.png", name == "favicon.ico", name == "og.jpg":
+		case strings.HasPrefix(name, "sky/"), strings.HasPrefix(name, "screens/"), name == "icon.png", name == "favicon.ico", name == "og.jpg", name == "sense.webp":
 			w.Header().Set("Cache-Control", "public, max-age=604800")
 		case strings.HasSuffix(name, ".css"), strings.HasSuffix(name, ".js"):
 			w.Header().Set("Cache-Control", "public, max-age=0, must-revalidate")
@@ -325,6 +325,7 @@ func routes(tplDir, assetDir, apiBackend string) http.Handler {
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 			w.Header().Set("X-Frame-Options", "DENY")
+			// 官網零外部追蹤：不載入任何第三方追蹤、分析、CDN 腳本或外部字型（除 S3 圖片轉址外全站同源）
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 			mux.ServeHTTP(w, r)
 		}
@@ -341,7 +342,7 @@ func isLocalHost(hostport string) bool {
 
 func isAppPath(p string) bool {
 	return p == "/hot" || p == "/hot/" ||
-		p == "/log" || p == "/log/" ||
+		p == "/cases" || p == "/cases/" ||
 		p == "/open" || p == "/open/" ||
 		strings.HasPrefix(p, "/b/") ||
 		strings.HasPrefix(p, "/p/") ||

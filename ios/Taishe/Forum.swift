@@ -332,8 +332,8 @@ extension Session {
         }
     }
 
-    func logURL(caseCode: String = "") -> URL {
-        var comps = URLComponents(url: site.appending(path: "log"), resolvingAgainstBaseURL: true)!
+    func casesURL(caseCode: String = "") -> URL {
+        var comps = URLComponents(url: site.appending(path: "cases"), resolvingAgainstBaseURL: true)!
         if !caseCode.isEmpty {
             comps.queryItems = [URLQueryItem(name: "case", value: caseCode)]
             comps.fragment = caseCode
@@ -837,6 +837,7 @@ struct HotView: View {
     private var hiddenCount: Int { session.boards.filter(\.hidden).count }
     private var allHidden: Bool { !session.boards.isEmpty && hiddenCount == session.boards.count }
 
+    // Picker 會攤平 Section，改用 Section 配 Toggle 維持分組且不關閉選單；顏色設在 label 的 Image 上免染到選單圖示。
     @ViewBuilder
     private var filterMenu: some View {
         Section("排序方式") {
@@ -1695,7 +1696,7 @@ struct PostRow: View {
                 .foregroundStyle(.secondary)
             if post.state == "removed", !post.removedCode.isEmpty {
                 Button {
-                    openURL(session.logURL(caseCode: post.removedCode), prefersInApp: true)
+                    openURL(session.casesURL(caseCode: post.removedCode), prefersInApp: true)
                 } label: {
                     Label("違規處置紀錄（\(post.removedCode)）", image: .post)
                         .font(.caption)
@@ -1875,6 +1876,7 @@ extension Color {
     static let skyBlue = Color(red: 0x51 / 255, green: 0x9A / 255, blue: 0xCA / 255)
     static let dawnGold = Color(red: 0xF1 / 255, green: 0xBE / 255, blue: 0x70 / 255)
     static let page = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0x12 / 255, green: 0x12 / 255, blue: 0x14 / 255, alpha: 1) : .systemBackground })
+    // 深色模式與 page 同底色，卡片底改用 Color(UIColor.secondarySystemBackground)
     static let groupedPage = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0x12 / 255, green: 0x12 / 255, blue: 0x14 / 255, alpha: 1) : .systemGroupedBackground })
     // 淺色下用淡黑內框、深色下用淡白內框，只在圖片邊緣貼近背景色時顯出界線，不干擾高對比照片。
     static let photoBorder = Color(UIColor { trait in
@@ -1903,6 +1905,7 @@ extension Color {
         }
         return trait.accessibilityContrast == .high ? UIColor(red: 0x70 / 255, green: 0x36 / 255, blue: 0x00 / 255, alpha: 1) : UIColor(red: 0x9A / 255, green: 0x4D / 255, blue: 0x00 / 255, alpha: 1)
     })
+    // 驗證標示用灰綠避開政黨鮮綠，且只出現於個人頁，不在貼文與留言旁重複掛章
     static let verifiedInk = Color(UIColor { trait in
         if trait.userInterfaceStyle == .dark {
             return trait.accessibilityContrast == .high ? UIColor(red: 0xE1 / 255, green: 0xF5 / 255, blue: 0xE0 / 255, alpha: 1) : UIColor(red: 0xC8 / 255, green: 0xDF / 255, blue: 0xC7 / 255, alpha: 1)
@@ -2367,7 +2370,7 @@ struct PostView: View {
                                         .foregroundStyle(.secondary)
                                     if post.state == "removed", !post.removedCode.isEmpty {
                                         Button {
-                                            openURL(session.logURL(caseCode: post.removedCode), prefersInApp: true)
+                                            openURL(session.casesURL(caseCode: post.removedCode), prefersInApp: true)
                                         } label: {
                                             Label("查看違規處置紀錄（\(post.removedCode)）", image: .post)
                                                 .font(.footnote)
@@ -3622,7 +3625,7 @@ struct NotificationsView: View {
             if let code = item.caseCode, !code.isEmpty {
                 Button("查看違規處置紀錄（\(code)）") {
                     Task { await session.markNotificationsRead(id: item.id) }
-                    openURL(session.logURL(caseCode: code), prefersInApp: true)
+                    openURL(session.casesURL(caseCode: code), prefersInApp: true)
                 }
                 .font(.caption)
                 .buttonStyle(.borderless)
