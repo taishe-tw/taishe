@@ -61,7 +61,7 @@ img { display: block; }
 :is(a, button, summary):focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 h1, h2, b, .title { color: var(--ink); }
 
-.topbar { view-transition-name: topbar; position: sticky; top: 0; z-index: 3; background: var(--page); border-bottom: 1px solid var(--line); }
+.topbar { view-transition-name: topbar; position: sticky; top: 0; z-index: 3; background: color-mix(in srgb, var(--page) 90%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); }
 .topbar-inner { display: flex; align-items: center; gap: 16px; max-width: 1136px; height: 56px; margin: 0 auto; }
 .top-left, .top-nav { display: flex; flex: 1; align-items: center; gap: 16px; }
 .brand { color: var(--coral); }
@@ -242,7 +242,7 @@ main > article:not(.row, .post) .avatar { width: 32px; height: 32px; }
 	.about { display: none; }
 }
 @media (width <= 896px) {
-	.topbar { position: static; }
+	body:not(:has(.post)) .topbar { position: static; }
 	.topbar-inner { height: 52px; }
 	.shell { display: block; padding: 0 16px 32px; }
 	.boards { top: 0; z-index: 2; margin: 0 -16px 12px; background: var(--page); border-bottom: 1px solid var(--line); }
@@ -264,6 +264,9 @@ main > article:not(.row, .post) .avatar { width: 32px; height: 32px; }
 	.topbar .app-cta { padding: 0 12px; font-size: 13px; }
 	.tabs a { padding: 0 8px; }
 	.tabs a, .range-btn { font-size: 13px; }
+}
+@media (height < 480px) {
+	.topbar { position: static; }
 }
 @media (prefers-reduced-motion: reduce) {
 	*, ::before, ::after { transition: none !important; }

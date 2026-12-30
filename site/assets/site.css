@@ -2,7 +2,7 @@
 	/* 量過字欄裡最暗的點：大白天最差 5.5:1，清晨比大白天亮 */
 	--ink: #171717;
 	--coral: #E86A64;      /* App 字標的顏色 */
-	--wide: calc(71 * 1.03125rem);   /* 頂列內容的寬度，各段左右緣跟它對齊 */
+	--wide: 1136px;   /* 頂列內容的寬度，各段左右緣跟它對齊 */
 	--sans: -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
 	font-family: "Noto Serif TC", "Songti TC", "Hiragino Mincho ProN", PMingLiU, serif;
 	/* 圖載不到時的底：清晨過渡到大白天 */
@@ -41,13 +41,14 @@ body {
 	outline-offset: 3px;
 }
 
-/* 統一頂列：與內頁完全相同排版與尺寸（對齊 page.css 根字級 1.03125rem），透出首頁天空底色 */
+/* 統一頂列：與內頁及網頁版討論區完全相同高度與尺寸，透出首頁天空底色 */
 .topbar,
 .nav-menu {
-	--u: 1.03125rem;
 	font-family: var(--sans);
+	font-size: 15px;
 	font-weight: 400;
-	letter-spacing: .015em;
+	line-height: 1.6;
+	letter-spacing: 0;
 	-webkit-font-smoothing: antialiased;
 }
 
@@ -69,21 +70,20 @@ body {
 }
 
 .topbar-inner {
-	max-width: calc(74 * var(--u));
+	max-width: 1136px;
+	height: 56px;
 	margin: 0 auto;
-	padding: calc(.4 * var(--u)) calc(1.5 * var(--u));
 	display: flex;
-	flex-wrap: wrap;
 	align-items: center;
-	justify-content: space-between;
-	gap: calc(.75 * var(--u)) calc(1.25 * var(--u));
+	gap: 16px;
 }
 
-.top-left {
+.top-left,
+.top-nav {
 	display: flex;
 	flex: 1;
 	align-items: center;
-	gap: calc(1.25 * var(--u));
+	gap: 16px;
 }
 
 .brand {
@@ -92,7 +92,6 @@ body {
 	flex: none;
 	color: var(--coral);
 	text-decoration: none;
-	padding: calc(.2 * var(--u)) 0;
 	transition: opacity .15s ease;
 }
 
@@ -102,27 +101,16 @@ body {
 
 .brand-mark {
 	display: block;
-	height: calc(1.45 * var(--u));
+	height: 24px;
 	width: auto;
-}
-
-.top-nav {
-	display: flex;
-	flex: 1;
-	align-items: center;
-	gap: calc(.25 * var(--u)) calc(.95 * var(--u));
-	font-size: calc(.875 * var(--u));
-	line-height: 1.4;
-	letter-spacing: .01em;
 }
 
 .top-nav a.top-link {
 	display: inline-flex;
 	align-items: center;
-	min-height: calc(2.75 * var(--u));
+	min-height: 44px;
 	color: #22262b;
 	text-decoration: none;
-	padding: 0 calc(.1 * var(--u));
 	white-space: nowrap;
 	transition: color .15s ease;
 }
@@ -139,15 +127,14 @@ body {
 	anchor-name: --nav-more;
 	display: inline-flex;
 	align-items: center;
-	gap: calc(.2 * var(--u));
-	min-height: calc(2.75 * var(--u));
+	gap: 4px;
+	min-height: 44px;
 	margin: 0;
-	padding: 0 calc(.1 * var(--u));
+	padding: 0;
 	border: 0;
 	background: transparent;
 	color: #22262b;
 	font: inherit;
-	line-height: 1.4;
 	white-space: nowrap;
 	cursor: pointer;
 	transition: color .15s ease;
@@ -158,8 +145,8 @@ body {
 }
 
 .nav-more-btn .caret {
-	width: calc(1 * var(--u));
-	height: calc(1 * var(--u));
+	width: 16px;
+	height: 16px;
 	flex: none;
 	transition: rotate .18s ease;
 }
@@ -170,7 +157,7 @@ button:has(+ .nav-menu:popover-open) .caret {
 
 .nav-menu {
 	margin: 0;
-	padding: calc(.4 * var(--u));
+	padding: 4px;
 	border: 1px solid rgb(23 23 23 / .14);
 	border-radius: 12px;
 	background: rgb(255 255 255 / .96);
@@ -178,11 +165,11 @@ button:has(+ .nav-menu:popover-open) .caret {
 	-webkit-backdrop-filter: blur(16px);
 	color: var(--ink);
 	box-shadow: 0 12px 32px rgb(16 32 48 / .16);
-	min-width: calc(11 * var(--u));
-	max-width: calc(100vw - 1.5 * var(--u));
+	min-width: 176px;
+	max-width: calc(100vw - 24px);
 	inset: auto;
-	top: calc(3.5 * var(--u));
-	left: calc(1.25 * var(--u));
+	top: 56px;
+	left: 16px;
 	opacity: 0;
 	translate: 0 -.4rem;
 	transition: opacity .16s ease, translate .16s ease, display .16s allow-discrete, overlay .16s allow-discrete;
@@ -200,7 +187,7 @@ button:has(+ .nav-menu:popover-open) .caret {
 @supports (position-anchor: --nav-more) and (top: anchor(bottom)) {
 	.nav-menu {
 		position-anchor: --nav-more;
-		top: calc(anchor(bottom) + .45 * var(--u));
+		top: anchor(bottom);
 		left: anchor(left);
 		right: auto;
 		position-try-fallbacks: flip-inline;
@@ -208,11 +195,11 @@ button:has(+ .nav-menu:popover-open) .caret {
 }
 
 .nav-menu a {
-	display: block;
-	padding: calc(.48 * var(--u)) calc(.75 * var(--u));
+	display: flex;
+	align-items: center;
+	min-height: 40px;
+	padding: 0 12px;
 	border-radius: 8px;
-	font-size: calc(.90625 * var(--u));
-	line-height: 1.45;
 	color: #1c1c1e;
 	text-decoration: none;
 	white-space: nowrap;
@@ -231,7 +218,7 @@ button:has(+ .nav-menu:popover-open) .caret {
 }
 
 .nav-menu hr {
-	margin: calc(.35 * var(--u)) calc(.45 * var(--u));
+	margin: 4px 12px;
 	border: 0;
 	border-top: 1px solid #e5e5ea;
 }
@@ -242,14 +229,11 @@ button:has(+ .nav-menu:popover-open) .caret {
 	justify-content: center;
 	flex: none;
 	color: #ffffff;
-	min-height: calc(2.5 * var(--u));
-	padding: 0 calc(1.05 * var(--u));
-	border: 1px solid #23272e;
+	min-height: 36px;
+	padding: 0 16px;
 	border-radius: 999px;
 	background: #23272e;
-	font-size: calc(.875 * var(--u));
 	font-weight: 600;
-	line-height: 1.3;
 	text-decoration: none;
 	white-space: nowrap;
 	transition: opacity .15s ease;
@@ -257,40 +241,47 @@ button:has(+ .nav-menu:popover-open) .caret {
 
 .app-link:hover {
 	color: #ffffff;
-	opacity: .84;
+	opacity: .85;
 }
 
-@media (width > 38rem) {
+@media (width > 608px) {
 	.nav-menu .narrow-only {
 		display: none;
 	}
 }
 
-@media (max-width: 38rem) {
+@media (width <= 1184px) {
 	.topbar-inner {
-		padding: calc(.3 * var(--u)) calc(1 * var(--u));
-		gap: calc(.5 * var(--u));
+		padding: 0 16px;
 	}
+}
 
-	.top-left {
-		gap: calc(.6 * var(--u));
+@media (width <= 896px) {
+	.topbar-inner {
+		height: 52px;
+	}
+}
+
+@media (width <= 608px) {
+	.topbar-inner,
+	.top-left,
+	.top-nav {
+		gap: 12px;
 	}
 
 	.brand-mark {
-		height: calc(1.28 * var(--u));
-	}
-
-	.top-nav {
-		gap: calc(.6 * var(--u));
-		font-size: calc(.84375 * var(--u));
+		height: 20px;
 	}
 
 	.top-nav a.wide-only {
 		display: none;
 	}
+}
 
-	.nav-menu a {
-		padding-block: calc(.68 * var(--u));
+@media (width <= 360px) {
+	.topbar .app-link {
+		padding: 0 12px;
+		font-size: 13px;
 	}
 }
 
@@ -301,7 +292,7 @@ main [id] {
 /* 首屏：清晨天空上直接露出字標、行動鍵與真實 App 畫面 */
 .hero {
 	position: relative;
-	min-height: calc(100svh - 3.7rem);
+	min-height: calc(100svh - 57px);
 	display: grid;
 	place-items: center;
 	padding: 3rem 1.5rem 4rem;
