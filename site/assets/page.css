@@ -927,13 +927,6 @@ a.chip-ban:hover {
 	color: var(--ink);
 }
 
-.ladder-sub {
-	margin: .15rem 0 0;
-	font-size: .8125rem;
-	line-height: 1.6;
-	color: var(--soft);
-}
-
 .ladder-line {
 	display: block;
 	width: 100%;

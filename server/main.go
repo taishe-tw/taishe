@@ -7075,7 +7075,6 @@ type webUserProfile struct {
 
 type webView struct {
 	Title          string
-	Description    string
 	AppStoreURL    string
 	OGType         string
 	OGTitle        string
@@ -7112,15 +7111,7 @@ type webView struct {
 	FirstPage      bool
 	Empty          string
 	Message        string
-	NoticeScript   template.JS
 }
-
-const webNoticeScript = `try{if(!localStorage.getItem("notice")){localStorage.setItem("notice","1");document.documentElement.classList.add("notice")}}catch{}addEventListener("click",function(e){if(e.target.closest&&e.target.closest("[data-close-notice]"))document.documentElement.classList.remove("notice")})`
-
-var webNoticeScriptHash = func() string {
-	sum := sha256.Sum256([]byte(webNoticeScript))
-	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
-}()
 
 type webRow struct {
 	forumPost
@@ -7506,19 +7497,18 @@ func (s *server) webBoard(w http.ResponseWriter, r *http.Request) {
 			empty = "這個區間還沒有貼文"
 		}
 		s.render(w, r, webList, http.StatusOK, webView{
-			Title:       name,
-			Description: desc,
-			OGTitle:     name + "｜台社",
-			MetaDesc:    cmp.Or(desc, "台社「"+name+"」主題空間公開討論。"),
-			BoardSlug:   slug,
-			Here:        id,
-			Sort:        sortBy,
-			Window:      win,
-			BasePath:    "/b/" + slug,
-			Posts:       posts,
-			Next:        next,
-			FirstPage:   r.URL.Query().Get("after") == "",
-			Empty:       empty,
+			Title:     name,
+			OGTitle:   name + "｜台社",
+			MetaDesc:  cmp.Or(desc, "台社「"+name+"」主題空間公開討論。"),
+			BoardSlug: slug,
+			Here:      id,
+			Sort:      sortBy,
+			Window:    win,
+			BasePath:  "/b/" + slug,
+			Posts:     posts,
+			Next:      next,
+			FirstPage: r.URL.Query().Get("after") == "",
+			Empty:     empty,
 		})
 	})
 }
@@ -8208,10 +8198,6 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, page *template.T
 		}
 	}
 	csp := "default-src 'none'; style-src 'unsafe-inline'; img-src " + imgSrc + "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-	if code == http.StatusOK {
-		v.NoticeScript = template.JS(webNoticeScript)
-		csp = "default-src 'none'; script-src " + webNoticeScriptHash + "; style-src 'unsafe-inline'; img-src " + imgSrc + "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-	}
 	w.Header().Set("Content-Security-Policy", csp)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")

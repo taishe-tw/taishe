@@ -879,7 +879,7 @@ func TestAntiSpamAndWebLog(t *testing.T) {
 			t.Fatalf("GET %s: %d", path, res.StatusCode)
 		}
 		csp := res.Header.Get("Content-Security-Policy")
-		if res.Header.Get("X-Content-Type-Options") != "nosniff" || res.Header.Get("X-Robots-Tag") != "noindex" || !strings.Contains(csp, "script-src "+webNoticeScriptHash) {
+		if res.Header.Get("X-Content-Type-Options") != "nosniff" || res.Header.Get("X-Robots-Tag") != "noindex" || !strings.Contains(csp, "default-src 'none'") || strings.Contains(csp, "script-src") {
 			t.Fatalf("GET %s missing security/robots/CSP headers: csp=%q", path, csp)
 		}
 		return string(b)
@@ -901,11 +901,11 @@ func TestAntiSpamAndWebLog(t *testing.T) {
 		return body
 	}
 	home := checkPage("/hot")
-	if strings.Contains(home, "站務公告 <script>") || !strings.Contains(home, "&lt;script&gt;") || !strings.Contains(home, webNoticeScript) || !strings.Contains(home, `class="web-notice"`) || !strings.Contains(home, `data-close-notice`) || strings.Contains(home, "top-cta-hint") || !strings.Contains(home, `popovertarget="range-menu"`) || !strings.Contains(home, `aria-label="愛心"`) || !strings.Contains(home, `/b/taishe`) || !strings.Contains(home, `/b/icon/taishe.webp`) || !strings.Contains(home, `/p/`+pcode) || !strings.Contains(home, `https://xn--kpr018f.tw/hot`) || !strings.Contains(home, `property="og:image:width" content="1200"`) || !strings.Contains(home, `property="og:image:height" content="630"`) || !strings.Contains(home, `property="og:image:type" content="image/jpeg"`) || !strings.Contains(home, `popovertarget="nav-menu"`) || !strings.Contains(home, `class="like" popovertarget="get-app"`) || !strings.Contains(home, `class="top-link" href="/about"`) || !strings.Contains(home, `href="/guide"`) || !strings.Contains(home, `<a href="/rules">`) || !strings.Contains(home, `<a href="/open">`) || !strings.Contains(home, `class="top-link wide-only" href="/contact"`) || !strings.Contains(home, `class="app-cta"`) || strings.Contains(home, "<footer>") {
+	if strings.Contains(home, "站務公告 <script>") || !strings.Contains(home, "&lt;script&gt;") || strings.Contains(home, `class="web-notice"`) || !strings.Contains(home, `class="about"`) || !strings.Contains(home, `class="page"`) || strings.Contains(home, "top-cta-hint") || !strings.Contains(home, `popovertarget="range-menu"`) || !strings.Contains(home, `aria-label="愛心"`) || !strings.Contains(home, `/b/taishe`) || !strings.Contains(home, `/b/icon/taishe.webp`) || !strings.Contains(home, `/p/`+pcode) || !strings.Contains(home, `https://xn--kpr018f.tw/hot`) || !strings.Contains(home, `property="og:image:width" content="1200"`) || !strings.Contains(home, `property="og:image:height" content="630"`) || !strings.Contains(home, `property="og:image:type" content="image/jpeg"`) || !strings.Contains(home, `popovertarget="nav-menu"`) || !strings.Contains(home, `class="like" popovertarget="get-app"`) || !strings.Contains(home, `class="top-link" href="/about"`) || !strings.Contains(home, `href="/guide"`) || !strings.Contains(home, `<a href="/rules">`) || !strings.Contains(home, `<a href="/open">`) || !strings.Contains(home, `class="top-link wide-only" href="/contact"`) || !strings.Contains(home, `class="app-cta"`) || strings.Contains(home, "<footer>") {
 		t.Fatalf("web home check failed")
 	}
 	boardFiltered := checkPage("/b/taishe?sort=likes&window=24h")
-	if !strings.Contains(boardFiltered, "查看全部時間") || strings.Contains(boardFiltered, `class="end"`) || !strings.Contains(boardFiltered, `popovertarget="range-menu"`) {
+	if !strings.Contains(boardFiltered, "查看全部時間") || strings.Contains(boardFiltered, `class="end"`) || strings.Contains(boardFiltered, `class="desc"`) || !strings.Contains(boardFiltered, `popovertarget="range-menu"`) {
 		t.Fatalf("web board filtered check failed")
 	}
 	boardEmptyFiltered := checkPage("/b/chat?sort=likes&window=24h")

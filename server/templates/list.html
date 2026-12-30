@@ -1,8 +1,6 @@
 {{define "main"}}
-<div class="head">
+<header class="page">
 <h1 class="head-title">{{if .Here}}{{template "board-icon" .BoardSlug}}{{else}}<svg class="board-icon flame-icon" aria-hidden="true"><use href="#flame-fill"/></svg>{{end}}<span>{{if .Title}}{{.Title}}{{else}}熱門{{end}}</span></h1>
-{{with .Description}}<p class="desc">{{.}}</p>{{end}}
-</div>
 <nav class="bar" aria-label="排序與時間範圍">
 <div class="tabs">
 {{if .Here}}<a href="{{.BasePath}}?sort=latest"{{if eq .Sort "latest"}} aria-current="true"{{end}}>最新</a>{{end}}
@@ -19,6 +17,7 @@
 </div>
 {{end}}
 </nav>
+</header>
 {{range .Posts}}{{template "row" (row $ .)}}{{else}}<p class="empty"><svg aria-hidden="true"><use href="#bubble"/></svg>{{.Empty}}</p>{{end}}
 {{if and .FirstPage (eq .Next "") (lt (len .Posts) 10) (eq .BasePath "/hot") (eq .Window "24h")}}<a class="more" href="/hot?sort={{.Sort}}&amp;window=7d">查看近 7 天</a>
 {{else if and .FirstPage (eq .Next "") (lt (len .Posts) 10) .Here (ne .Sort "latest") (ne .Window "all")}}<a class="more" href="{{.BasePath}}?sort={{.Sort}}&amp;window=all">查看全部時間</a>
