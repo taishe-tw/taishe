@@ -56,6 +56,9 @@ func TestSiteRoutesAndSecurity(t *testing.T) {
 		{"/terms", "台社服務條款"},
 		{"/terms", "contact@taishe.tw"},
 		{"/privacy", "台社隱私政策"},
+		{"/privacy", "v1.0.1"},
+		{"/privacy", `href="/privacy/v1.0"`},
+		{"/privacy", "AWS KMS HSM"},
 		{"/privacy", "contact@taishe.tw"},
 		{"/contact", "聯絡我們"},
 		{"/contact", "mailto:contact@taishe.tw"},
@@ -104,6 +107,19 @@ func TestSiteRoutesAndSecurity(t *testing.T) {
 				t.Fatalf("GET %s nav item %s out of order", p.path, want)
 			}
 			last = idx
+		}
+	}
+
+	// 凍結舊版隱私政策存檔頁：須帶 noindex 並完整保留 v1.0 原文與最新版連結
+	recOld := httptest.NewRecorder()
+	h.ServeHTTP(recOld, httptest.NewRequest("GET", "https://xn--kpr018f.tw/privacy/v1.0", nil))
+	if recOld.Code != http.StatusOK {
+		t.Fatalf("GET /privacy/v1.0 = %d, want 200", recOld.Code)
+	}
+	oldBody := recOld.Body.String()
+	for _, want := range []string{`name="robots" content="noindex"`, "歷史存檔版本（v1.0）", "運作中的現行資料庫與金鑰位於同一台主機環境", `href="/privacy"`} {
+		if !strings.Contains(oldBody, want) {
+			t.Fatalf("GET /privacy/v1.0 missing %q", want)
 		}
 	}
 

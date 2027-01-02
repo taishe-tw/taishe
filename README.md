@@ -2,7 +2,7 @@
 
 台灣人的公開社群：[台社.tw](https://xn--kpr018f.tw)
 
-- `server/`：Go API、SQLite 與唯讀社群網頁
+- `server/`：Go API、SQLite、唯讀社群網頁，以及無資料庫的獨立護照驗證器 Lambda（`-tags verifier`）
 - `site/`：台社.tw 官網與公開說明頁
 - `ios/`：SwiftUI iOS App
 

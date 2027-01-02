@@ -1,8 +1,12 @@
+//go:build !verifier
+
 package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,11 +75,17 @@ func runAdminCLI(args []string) {
 		return
 	}
 	if len(args) == 2 && args[0] == "keycheck" && args[1] == "print" {
-		key, err := loadVerifyKey()
+		v, err := loadDedupVerifier()
 		if err != nil {
 			fatalAdmin(err.Error())
 		}
-		fmt.Fprintln(os.Stdout, dedupCheckHex(key))
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		_, check, err := v.keycheck(ctx)
+		cancel()
+		if err != nil {
+			fatalAdmin(err.Error())
+		}
+		fmt.Fprintln(os.Stdout, check)
 		return
 	}
 	var dbPath string
@@ -174,11 +184,17 @@ func adminKeycheck(db *sql.DB, args []string, out io.Writer) error {
 		if len(args) != 1 {
 			return errors.New("用法：keycheck print")
 		}
-		key, err := loadVerifyKey()
+		v, err := loadDedupVerifier()
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(out, dedupCheckHex(key))
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, check, err := v.keycheck(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(out, check)
 		return nil
 	case "db":
 		if len(args) != 1 {
@@ -197,14 +213,17 @@ func adminKeycheck(db *sql.DB, args []string, out io.Writer) error {
 		if len(args) != 1 {
 			return errors.New("用法：keycheck verify")
 		}
-		key, err := loadVerifyKey()
+		v, err := loadDedupVerifier()
 		if err != nil {
 			return err
 		}
-		if err := verifyDBKey(db, key); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := verifyDBKey(ctx, db, v); err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "ok %s\n", dedupCheckHex(key))
+		_, check, _ := v.keycheck(ctx)
+		fmt.Fprintf(out, "ok %s\n", check)
 		return nil
 	case "init":
 		force := false
@@ -213,11 +232,16 @@ func adminKeycheck(db *sql.DB, args []string, out io.Writer) error {
 		} else if len(args) != 1 {
 			return errors.New("用法：keycheck init [--force]")
 		}
-		key, err := loadVerifyKey()
+		v, err := loadDedupVerifier()
 		if err != nil {
 			return err
 		}
-		want := dedupCheckHex(key)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		wantScheme, want, err := v.keycheck(ctx)
+		if err != nil {
+			return err
+		}
 		tx, err := db.Begin()
 		if err != nil {
 			return err
@@ -228,7 +252,7 @@ func adminKeycheck(db *sql.DB, args []string, out io.Writer) error {
 		errCheck := tx.QueryRow(`SELECT value FROM meta WHERE key = 'dedup_check'`).Scan(&existingCheck)
 		if errCheck == nil {
 			_ = tx.QueryRow(`SELECT value FROM meta WHERE key = 'dedup_scheme'`).Scan(&existingScheme)
-			if existingCheck == want && existingScheme == dedupSchemeV1 {
+			if existingCheck == want && existingScheme == wantScheme {
 				fmt.Fprintf(out, "金鑰校驗值已初始化且相符：%s\n", want)
 				return nil
 			}
@@ -254,7 +278,7 @@ func adminKeycheck(db *sql.DB, args []string, out io.Writer) error {
 		if total > 0 && !force {
 			return fmt.Errorf("資料庫已有 %d 筆去重紀錄，請確認載入的是原正式金鑰後，再加 --force 執行一次初始化。", total)
 		}
-		if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES ('dedup_scheme', ?), ('dedup_check', ?)`, dedupSchemeV1, want); err != nil {
+		if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES ('dedup_scheme', ?), ('dedup_check', ?)`, wantScheme, want); err != nil {
 			return err
 		}
 		if err := tx.Commit(); err != nil {
@@ -265,6 +289,318 @@ func adminKeycheck(db *sql.DB, args []string, out io.Writer) error {
 	default:
 		return errors.New("用法：keycheck print | db | verify | init [--force]")
 	}
+}
+
+func adminMigrateDedupV2(db *sql.DB, args []string, out io.Writer) error {
+	dryRun := false
+	if len(args) == 1 && args[0] == "--dry-run" {
+		dryRun = true
+	} else if len(args) != 0 {
+		return errors.New("用法：migrate-dedup-v2 [--dry-run]")
+	}
+	outerKeyID := strings.TrimSpace(os.Getenv("TAISHE_KMS_OUTER_KEY_ID"))
+	if outerKeyID == "" {
+		return errors.New("缺少 TAISHE_KMS_OUTER_KEY_ID（外層 KMS HMAC_256 金鑰 ARN）")
+	}
+	verifierARN := strings.TrimSpace(os.Getenv("TAISHE_VERIFIER_ARN"))
+	if verifierARN == "" {
+		return errors.New("缺少 TAISHE_VERIFIER_ARN（用於遷移前交叉確認內外兩把金鑰一致）")
+	}
+	verifier, err := newRemoteVerifier(verifierARN, strings.TrimSpace(os.Getenv("TAISHE_VERIFIER_REGION")), strings.TrimSpace(os.Getenv("TAISHE_LAMBDA")))
+	if err != nil {
+		return err
+	}
+	kmsRegion := strings.TrimSpace(os.Getenv("TAISHE_KMS_REGION"))
+	if kmsRegion == "" {
+		kmsRegion = arnRegion(outerKeyID, "ap-east-2")
+	}
+	kmsEndpoint := strings.TrimSpace(os.Getenv("TAISHE_KMS"))
+	creds := &awsCreds{}
+
+	var scheme, checkV1Hex string
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'dedup_scheme'`).Scan(&scheme); err != nil {
+		return fmt.Errorf("讀取 meta.dedup_scheme 失敗：%w", err)
+	}
+	if scheme == dedupSchemeV2 {
+		return errors.New("資料庫已經是 dedup_scheme=2，不可重複遷移")
+	}
+	if scheme != dedupSchemeV1 {
+		return fmt.Errorf("只支援從 dedup_scheme=1 遷移，目前為 %q", scheme)
+	}
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'dedup_check'`).Scan(&checkV1Hex); err != nil {
+		return fmt.Errorf("讀取 meta.dedup_check 失敗：%w", err)
+	}
+	checkV1Bytes, err := hex.DecodeString(checkV1Hex)
+	if err != nil || len(checkV1Bytes) != 32 {
+		return errors.New("資料庫 meta.dedup_check 格式不正確")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	// 先用外層 KMS 對舊校驗值疊加，再和線上驗證器 Lambda 的雙層 keycheck 交叉核對，確保內外兩把金鑰完全正確才動庫
+	wantCheckV2Bytes, err := kmsGenerateMac(ctx, creds, kmsEndpoint, kmsRegion, outerKeyID, checkV1Bytes)
+	if err != nil {
+		return fmt.Errorf("呼叫外層 KMS 計算 v2 校驗值失敗：%w", err)
+	}
+	wantCheckV2Hex := hex.EncodeToString(wantCheckV2Bytes)
+	lambdaScheme, lambdaCheck, err := verifier.keycheck(ctx)
+	if err != nil {
+		return fmt.Errorf("呼叫驗證器 Lambda 交叉驗證失敗：%w", err)
+	}
+	if lambdaScheme != dedupSchemeV2 || subtle.ConstantTimeCompare([]byte(lambdaCheck), []byte(wantCheckV2Hex)) != 1 {
+		return fmt.Errorf("外層 KMS 校驗值與驗證器 Lambda 回傳不一致（KMS=%s Lambda=%s），中止遷移", wantCheckV2Hex, lambdaCheck)
+	}
+
+	type userRow struct {
+		id  int64
+		key []byte
+	}
+	type cooldownRow struct {
+		key   []byte
+		until string
+	}
+	type bannedRow struct {
+		key       []byte
+		caseCode  string
+		rule      string
+		createdAt string
+	}
+	type holdRow struct {
+		id  int64
+		key []byte
+	}
+
+	var users []userRow
+	uRows, err := db.Query(`SELECT id, dedup_key FROM users ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	for uRows.Next() {
+		var r userRow
+		if err := uRows.Scan(&r.id, &r.key); err != nil {
+			uRows.Close()
+			return err
+		}
+		if len(r.key) != 32 {
+			uRows.Close()
+			return fmt.Errorf("users #%d 的 dedup_key 長度非 32 bytes（%d）", r.id, len(r.key))
+		}
+		users = append(users, r)
+	}
+	uRows.Close()
+	if err := uRows.Err(); err != nil {
+		return err
+	}
+
+	var cooldowns []cooldownRow
+	cRows, err := db.Query(`SELECT dedup_key, until FROM passport_cooldowns`)
+	if err != nil {
+		return err
+	}
+	for cRows.Next() {
+		var r cooldownRow
+		if err := cRows.Scan(&r.key, &r.until); err != nil {
+			cRows.Close()
+			return err
+		}
+		if len(r.key) != 32 {
+			cRows.Close()
+			return fmt.Errorf("passport_cooldowns 的 dedup_key 長度非 32 bytes（%d）", len(r.key))
+		}
+		cooldowns = append(cooldowns, r)
+	}
+	cRows.Close()
+	if err := cRows.Err(); err != nil {
+		return err
+	}
+
+	var bans []bannedRow
+	bRows, err := db.Query(`SELECT dedup_key, case_code, rule, created_at FROM banned_identities`)
+	if err != nil {
+		return err
+	}
+	for bRows.Next() {
+		var r bannedRow
+		if err := bRows.Scan(&r.key, &r.caseCode, &r.rule, &r.createdAt); err != nil {
+			bRows.Close()
+			return err
+		}
+		if len(r.key) != 32 {
+			bRows.Close()
+			return fmt.Errorf("banned_identities 的 dedup_key 長度非 32 bytes（%d）", len(r.key))
+		}
+		bans = append(bans, r)
+	}
+	bRows.Close()
+	if err := bRows.Err(); err != nil {
+		return err
+	}
+
+	var holds []holdRow
+	hRows, err := db.Query(`SELECT id, dedup_key FROM legal_holds WHERE dedup_key IS NOT NULL ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	for hRows.Next() {
+		var r holdRow
+		if err := hRows.Scan(&r.id, &r.key); err != nil {
+			hRows.Close()
+			return err
+		}
+		if len(r.key) != 32 {
+			hRows.Close()
+			return fmt.Errorf("legal_holds #%d 的 dedup_key 長度非 32 bytes（%d）", r.id, len(r.key))
+		}
+		holds = append(holds, r)
+	}
+	hRows.Close()
+	if err := hRows.Err(); err != nil {
+		return err
+	}
+
+	// 去重呼叫 KMS，同一個舊 dedup_key 跨表只算一次
+	mapped := map[string][]byte{}
+	oldSet := map[string]bool{}
+	collect := func(k []byte) error {
+		s := string(k)
+		oldSet[s] = true
+		if _, ok := mapped[s]; ok {
+			return nil
+		}
+		v2, err := kmsGenerateMac(ctx, creds, kmsEndpoint, kmsRegion, outerKeyID, k)
+		if err != nil {
+			return fmt.Errorf("外層 KMS 計算失敗：%w", err)
+		}
+		mapped[s] = v2
+		return nil
+	}
+	for _, r := range users {
+		if err := collect(r.key); err != nil {
+			return err
+		}
+	}
+	for _, r := range cooldowns {
+		if err := collect(r.key); err != nil {
+			return err
+		}
+	}
+	for _, r := range bans {
+		if err := collect(r.key); err != nil {
+			return err
+		}
+	}
+	for _, r := range holds {
+		if err := collect(r.key); err != nil {
+			return err
+		}
+	}
+	seenV2 := map[string]bool{}
+	for _, v2 := range mapped {
+		s := string(v2)
+		if seenV2[s] {
+			return errors.New("偵測到 v2 加密代碼碰撞，中止遷移")
+		}
+		if oldSet[s] {
+			return errors.New("偵測到新舊加密代碼重疊，中止遷移")
+		}
+		seenV2[s] = true
+	}
+
+	if dryRun {
+		fmt.Fprintf(out, "dry-run ok: users=%d cooldowns=%d banned=%d legal_holds=%d unique_keys=%d check=%s\n",
+			len(users), len(cooldowns), len(bans), len(holds), len(mapped), wantCheckV2Hex)
+		return nil
+	}
+
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
+		}
+	}()
+
+	var liveScheme, liveCheck string
+	if err := conn.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'dedup_scheme'`).Scan(&liveScheme); err != nil {
+		return err
+	}
+	if err := conn.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'dedup_check'`).Scan(&liveCheck); err != nil {
+		return err
+	}
+	if liveScheme != dedupSchemeV1 || liveCheck != checkV1Hex {
+		return errors.New("遷移期間資料庫狀態已變動，中止遷移")
+	}
+
+	var liveUsers, liveCooldowns, liveBans, liveHolds int
+	_ = conn.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&liveUsers)
+	_ = conn.QueryRowContext(ctx, `SELECT count(*) FROM passport_cooldowns`).Scan(&liveCooldowns)
+	_ = conn.QueryRowContext(ctx, `SELECT count(*) FROM banned_identities`).Scan(&liveBans)
+	_ = conn.QueryRowContext(ctx, `SELECT count(*) FROM legal_holds WHERE dedup_key IS NOT NULL`).Scan(&liveHolds)
+	if liveUsers != len(users) || liveCooldowns != len(cooldowns) || liveBans != len(bans) || liveHolds != len(holds) {
+		return errors.New("遷移期間筆數已變動（請確認已停止 taishe-api），中止遷移")
+	}
+
+	for _, r := range users {
+		res, err := conn.ExecContext(ctx, `UPDATE users SET dedup_key = ? WHERE id = ?`, mapped[string(r.key)], r.id)
+		if err != nil {
+			return fmt.Errorf("更新 users #%d 失敗：%w", r.id, err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return fmt.Errorf("更新 users #%d 影響筆數異常：%d", r.id, n)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM passport_cooldowns`); err != nil {
+		return err
+	}
+	for _, r := range cooldowns {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO passport_cooldowns (dedup_key, until) VALUES (?, ?)`, mapped[string(r.key)], r.until); err != nil {
+			return err
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM banned_identities`); err != nil {
+		return err
+	}
+	for _, r := range bans {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO banned_identities (dedup_key, case_code, rule, created_at) VALUES (?, ?, ?, ?)`,
+			mapped[string(r.key)], r.caseCode, r.rule, r.createdAt); err != nil {
+			return err
+		}
+	}
+	for _, r := range holds {
+		res, err := conn.ExecContext(ctx, `UPDATE legal_holds SET dedup_key = ? WHERE id = ?`, mapped[string(r.key)], r.id)
+		if err != nil {
+			return fmt.Errorf("更新 legal_holds #%d 失敗：%w", r.id, err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return fmt.Errorf("更新 legal_holds #%d 影響筆數異常：%d", r.id, n)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE meta SET value = ? WHERE key = 'dedup_scheme'`, dedupSchemeV2); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE meta SET value = ? WHERE key = 'dedup_check'`, wantCheckV2Hex); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return err
+	}
+	committed = true
+
+	var integrity string
+	if err := db.QueryRow(`PRAGMA integrity_check`).Scan(&integrity); err != nil || integrity != "ok" {
+		return fmt.Errorf("遷移後資料庫完整性檢查異常：%q (%v)", integrity, err)
+	}
+	fmt.Fprintf(out, "migrated v1->v2: users=%d cooldowns=%d banned=%d legal_holds=%d unique_keys=%d check=%s\n",
+		len(users), len(cooldowns), len(bans), len(holds), len(mapped), wantCheckV2Hex)
+	return nil
 }
 
 // 不跑 migrations：供部署前檢查舊測試庫與建立一致快照，完全取代主機上過舊的系統 sqlite3
@@ -380,6 +716,8 @@ func printAdminUsage(w io.Writer) {
       不跑遷移以內建 SQLite 3.53 透過 VACUUM INTO 建立一致快照，供部署腳本使用
   keycheck print | db | verify | init [--force]
       輸出目前金鑰的公開校驗指紋、唯讀查詢資料庫校驗值、驗證吻合，或執行一次性初始化
+  migrate-dedup-v2 [--dry-run]
+      以雙層 KMS 外層疊加把資料庫從 dedup_scheme=1 原地遷移至 dedup_scheme=2（遷移前自動交叉驗證）
   revoked-passports status | sync | check PASSNO
       查看領事事務局已註銷護照離線快取狀態、立即同步更新，或查詢單一護照號碼是否已註銷
 `)
@@ -559,6 +897,8 @@ func runAdminDB(db *sql.DB, args []string, out io.Writer) error {
 		return adminDecideAppeal(db, rest, false, out)
 	case "keycheck":
 		return adminKeycheck(db, rest, out)
+	case "migrate-dedup-v2":
+		return adminMigrateDedupV2(db, rest, out)
 	default:
 		return fmt.Errorf("未知子命令：%s", cmd)
 	}

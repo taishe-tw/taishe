@@ -64,6 +64,7 @@ func routes(tplDir, assetDir, apiBackend string) http.Handler {
 	guide := load("guide.html")
 	terms := load("terms.html")
 	privacy := load("privacy.html")
+	privacyV10 := load("privacy-v1.0.html")
 	contact := load("contact.html")
 	notFound := load("404.html")
 
@@ -175,6 +176,18 @@ func routes(tplDir, assetDir, apiBackend string) http.Handler {
 		})
 	})
 	mux.HandleFunc("GET /privacy/{$}", redirect("/privacy"))
+
+	mux.HandleFunc("GET /privacy/v1.0", func(w http.ResponseWriter, r *http.Request) {
+		render(w, r, privacyV10, http.StatusOK, page{
+			Title:       "隱私政策（v1.0 歷史存檔）｜台社",
+			Description: "台社隱私政策 v1.0（2027 年 1 月 1 日正式上線初版）歷史存檔全文。",
+			Style:       "/page.css",
+			Path:        "/privacy/v1.0",
+			Current:     "privacy",
+			NoIndex:     true,
+		})
+	})
+	mux.HandleFunc("GET /privacy/v1.0/{$}", redirect("/privacy/v1.0"))
 
 	mux.HandleFunc("GET /contact", func(w http.ResponseWriter, r *http.Request) {
 		render(w, r, contact, http.StatusOK, page{

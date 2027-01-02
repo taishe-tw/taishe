@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>{{with .Title}}{{.}}｜{{end}}台社</title>
+{{if and .AppStoreID .BasePath}}<meta name="apple-itunes-app" content="app-id={{.AppStoreID}}, app-argument=https://taishe.tw{{.BasePath}}">
+{{end}}<title>{{with .Title}}{{.}}｜{{end}}台社</title>
 <meta name="description" content="{{.MetaDesc}}">
 {{with .Canonical}}<link rel="canonical" href="{{.}}">
 {{end}}<meta property="og:site_name" content="台社">
@@ -195,8 +196,11 @@ details.edits summary { cursor: pointer; }
 details.edits ul { margin-top: 8px; padding-left: 16px; list-style: disc; }
 details.edits li { margin-bottom: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .post + .bar, .locked + .bar { padding: 16px 0 8px; border-top: 1px solid var(--line); }
-main > article:not(.row, .post) { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 12px; padding: 12px 0 4px; }
-main > article:not(.row, .post) .avatar { width: 32px; height: 32px; }
+#focus { scroll-margin-top: 72px; }
+/* 留言頁有上層祖先時底部保留一屏高度，回覆少也能把目標留言捲到頂端 */
+.focus-pane { min-height: calc(100svh - 104px); }
+:is(main, .focus-pane) > article:not(.row, .post) { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 12px; padding: 12px 0 4px; }
+:is(main, .focus-pane) > article:not(.row, .post) .avatar { width: 32px; height: 32px; }
 .answer-parent::before { content: ""; position: absolute; left: 15px; top: 52px; bottom: -4px; width: 2px; background: var(--line); }
 .reply-more { display: inline-flex; align-items: center; min-height: 40px; color: var(--link); font-size: 13px; font-weight: 500; }
 .reply-more:hover { text-decoration: underline; text-underline-offset: 4px; }
@@ -253,6 +257,8 @@ main > article:not(.row, .post) .avatar { width: 32px; height: 32px; }
 	.shell:has(.post) .boards { display: none; }
 	.shell:has(.post, .profile-head) main { padding-top: 8px; }
 	.profile-head { padding-top: 8px; }
+	#focus { scroll-margin-top: 64px; }
+	.focus-pane { min-height: calc(100svh - 96px); }
 }
 @media (width <= 608px) {
 	.wide-only { display: none !important; }
@@ -267,6 +273,8 @@ main > article:not(.row, .post) .avatar { width: 32px; height: 32px; }
 }
 @media (height < 480px) {
 	.topbar { position: static; }
+	#focus { scroll-margin-top: 12px; }
+	.focus-pane { min-height: calc(100svh - 44px); }
 }
 @media (prefers-reduced-motion: reduce) {
 	*, ::before, ::after { transition: none !important; }

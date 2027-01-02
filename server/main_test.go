@@ -100,7 +100,7 @@ func testServer(t *testing.T, c caps) (*httptest.Server, *sql.DB) {
 	t.Setenv("TAISHE_VERIFY_KEY", hex.EncodeToString(verifyKey))
 	t.Setenv("TAISHE_MEDIA", t.TempDir())
 	db := openDB(filepath.Join(t.TempDir(), "test.db"))
-	srv := httptest.NewServer(routes(t.Context(), db, c, verifyKey, newStaticRevokedStore()))
+	srv := httptest.NewServer(routes(t.Context(), db, c, newLocalVerifier(verifyKey), newStaticRevokedStore()))
 	t.Cleanup(func() { srv.Close(); db.Close() })
 	return srv, db
 }
@@ -843,6 +843,8 @@ func TestAntiSpamAndWebLog(t *testing.T) {
 	if len(pcode) != 8 {
 		t.Fatalf("post code length: want 8, got %q", pcode)
 	}
+	_, reply := request(t, "POST", fmt.Sprintf("%s/api/forum/posts/%d/replies", srv.URL, pid), ben, map[string]any{"text": "這是一則用來測自動捲動的留言。"})
+	rcode := reply["code"].(string)
 	_, p2 := request(t, "POST", srv.URL+"/api/forum/posts", amy, map[string]any{"board_id": 3, "title": "第二篇要刪掉的標題", "text": "敏感原文不可外洩"})
 	if p2["id"] == nil {
 		t.Fatal("second post failed")
@@ -901,11 +903,11 @@ func TestAntiSpamAndWebLog(t *testing.T) {
 		return body
 	}
 	home := checkPage("/hot")
-	if strings.Contains(home, "站務公告 <script>") || !strings.Contains(home, "&lt;script&gt;") || strings.Contains(home, `class="web-notice"`) || !strings.Contains(home, `class="about"`) || !strings.Contains(home, `class="page"`) || strings.Contains(home, "top-cta-hint") || !strings.Contains(home, `popovertarget="range-menu"`) || !strings.Contains(home, `aria-label="愛心"`) || !strings.Contains(home, `/b/taishe`) || !strings.Contains(home, `/b/icon/taishe.webp`) || !strings.Contains(home, `/p/`+pcode) || !strings.Contains(home, `https://xn--kpr018f.tw/hot`) || !strings.Contains(home, `property="og:image:width" content="1200"`) || !strings.Contains(home, `property="og:image:height" content="630"`) || !strings.Contains(home, `property="og:image:type" content="image/jpeg"`) || !strings.Contains(home, `popovertarget="nav-menu"`) || !strings.Contains(home, `class="like" popovertarget="get-app"`) || !strings.Contains(home, `class="top-link" href="/about"`) || !strings.Contains(home, `href="/guide"`) || !strings.Contains(home, `<a href="/rules">`) || !strings.Contains(home, `<a href="/open">`) || !strings.Contains(home, `class="top-link wide-only" href="/contact"`) || !strings.Contains(home, `class="app-cta"`) || strings.Contains(home, "<footer>") {
+	if strings.Contains(home, "站務公告 <script>") || !strings.Contains(home, "&lt;script&gt;") || strings.Contains(home, `class="web-notice"`) || !strings.Contains(home, `class="about"`) || !strings.Contains(home, `class="page"`) || strings.Contains(home, "top-cta-hint") || !strings.Contains(home, `popovertarget="range-menu"`) || !strings.Contains(home, `aria-label="愛心"`) || !strings.Contains(home, `/b/taishe`) || !strings.Contains(home, `/b/icon/taishe.webp`) || !strings.Contains(home, `/p/`+pcode) || !strings.Contains(home, `https://xn--kpr018f.tw/hot`) || !strings.Contains(home, `name="apple-itunes-app" content="app-id=6817022374, app-argument=https://taishe.tw/hot"`) || !strings.Contains(home, `property="og:image:width" content="1200"`) || !strings.Contains(home, `property="og:image:height" content="630"`) || !strings.Contains(home, `property="og:image:type" content="image/jpeg"`) || !strings.Contains(home, `popovertarget="nav-menu"`) || !strings.Contains(home, `class="like" popovertarget="get-app"`) || !strings.Contains(home, `class="top-link" href="/about"`) || !strings.Contains(home, `href="/guide"`) || !strings.Contains(home, `<a href="/rules">`) || !strings.Contains(home, `<a href="/open">`) || !strings.Contains(home, `class="top-link wide-only" href="/contact"`) || !strings.Contains(home, `class="app-cta"`) || strings.Contains(home, "<footer>") {
 		t.Fatalf("web home check failed")
 	}
 	boardFiltered := checkPage("/b/taishe?sort=likes&window=24h")
-	if !strings.Contains(boardFiltered, "查看全部時間") || strings.Contains(boardFiltered, `class="end"`) || strings.Contains(boardFiltered, `class="desc"`) || !strings.Contains(boardFiltered, `popovertarget="range-menu"`) {
+	if !strings.Contains(boardFiltered, "查看全部時間") || strings.Contains(boardFiltered, `class="end"`) || strings.Contains(boardFiltered, `class="desc"`) || !strings.Contains(boardFiltered, `popovertarget="range-menu"`) || !strings.Contains(boardFiltered, `app-argument=https://taishe.tw/b/taishe`) {
 		t.Fatalf("web board filtered check failed")
 	}
 	boardEmptyFiltered := checkPage("/b/chat?sort=likes&window=24h")
@@ -913,8 +915,22 @@ func TestAntiSpamAndWebLog(t *testing.T) {
 		t.Fatalf("web board filtered empty message wrong")
 	}
 	postPage := checkPage("/p/" + pcode)
-	if !strings.Contains(postPage, "站務公告") || !strings.Contains(postPage, `property="og:type" content="article"`) || !strings.Contains(postPage, `https://xn--kpr018f.tw/p/`+pcode) || !strings.Contains(postPage, `property="og:image" content="https://xn--kpr018f.tw/og.jpg"`) || !strings.Contains(postPage, `property="og:image:width" content="1200"`) {
-		t.Fatalf("web post missing title or og metadata")
+	if !strings.Contains(postPage, "站務公告") || !strings.Contains(postPage, `property="og:type" content="article"`) || !strings.Contains(postPage, `https://xn--kpr018f.tw/p/`+pcode) || !strings.Contains(postPage, `app-argument=https://taishe.tw/p/`+pcode) || strings.Contains(postPage, `class="focus-pane"`) || strings.Contains(postPage, `/p/focus.js`) || !strings.Contains(postPage, `property="og:image" content="https://xn--kpr018f.tw/og.jpg"`) || !strings.Contains(postPage, `property="og:image:width" content="1200"`) {
+		t.Fatalf("web post missing title, banner or og metadata")
+	}
+	replyRes := get(t, srv.URL+"/p/"+rcode, "")
+	replyBodyBytes, _ := io.ReadAll(replyRes.Body)
+	replyRes.Body.Close()
+	replyPage := string(replyBodyBytes)
+	replyCSP := replyRes.Header.Get("Content-Security-Policy")
+	if replyRes.StatusCode != 200 || !strings.Contains(replyCSP, "script-src 'self'") || strings.Contains(replyCSP, "'unsafe-inline'") && strings.Index(replyCSP, "script-src") < strings.Index(replyCSP, "style-src") && strings.Contains(replyCSP[:strings.Index(replyCSP, "style-src")], "'unsafe-inline'") || !strings.Contains(replyPage, `class="focus-pane"`) || !strings.Contains(replyPage, `<article class="post" id="focus">`) || !strings.Contains(replyPage, `<script src="/p/focus.js" defer></script>`) || !strings.Contains(replyPage, `app-argument=https://taishe.tw/p/`+rcode) {
+		t.Fatalf("web reply focus check failed: status=%d csp=%q", replyRes.StatusCode, replyCSP)
+	}
+	focusJSRes := get(t, srv.URL+"/p/focus.js", "")
+	focusJSBody, _ := io.ReadAll(focusJSRes.Body)
+	focusJSRes.Body.Close()
+	if focusJSRes.StatusCode != 200 || !strings.Contains(focusJSRes.Header.Get("Content-Type"), "javascript") || focusJSRes.Header.Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(string(focusJSBody), "scrollIntoView") {
+		t.Fatalf("GET /p/focus.js failed: status=%d ct=%q", focusJSRes.StatusCode, focusJSRes.Header.Get("Content-Type"))
 	}
 	// 過小的附圖應退回公版圖，達 200x200 以上則輸出該附圖與實際尺寸
 	if _, err := db.Exec(`INSERT INTO media (name, owner_id, post_id, position, width, height, created_at) VALUES ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png', 1, ?, 0, 100, 100, ?)`, pid, now()); err != nil {
@@ -1012,7 +1028,7 @@ func TestAntiSpamAndWebLog(t *testing.T) {
 		if res.StatusCode != 404 {
 			t.Fatalf("GET %s = %d, want 404", bad, res.StatusCode)
 		}
-		if bad != "/b/icon/missing.webp" && (!strings.Contains(string(body), "找不到這個頁面") || !strings.Contains(string(body), "這個網址不存在") || strings.Contains(string(body), "<script>") || res.Header.Get("X-Robots-Tag") != "noindex") {
+		if bad != "/b/icon/missing.webp" && (!strings.Contains(string(body), "找不到這個頁面") || !strings.Contains(string(body), "這個網址不存在") || strings.Contains(string(body), "<script>") || strings.Contains(string(body), "apple-itunes-app") || res.Header.Get("X-Robots-Tag") != "noindex") {
 			t.Fatalf("GET %s should render styled HTML 404 with noindex and no script", bad)
 		}
 	}
@@ -1429,7 +1445,7 @@ func TestAdminScriptSnapshotsAndPushOutbox(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "admin.db")
 	db := openDB(dbPath)
 	defer db.Close()
-	srv := httptest.NewServer(routes(t.Context(), db, loose, verifyKey, newStaticRevokedStore()))
+	srv := httptest.NewServer(routes(t.Context(), db, loose, newLocalVerifier(verifyKey), newStaticRevokedStore()))
 	defer srv.Close()
 
 	amy, _ := signUp(t, srv, "adm_amy")
@@ -2036,7 +2052,7 @@ func TestPlatformResetHandle(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "reset_handle.db")
 	db := openDB(dbPath)
 	t.Cleanup(func() { db.Close() })
-	srv := httptest.NewServer(routes(t.Context(), db, loose, verifyKey, newStaticRevokedStore()))
+	srv := httptest.NewServer(routes(t.Context(), db, loose, newLocalVerifier(verifyKey), newStaticRevokedStore()))
 	t.Cleanup(srv.Close)
 
 	// 建立假冒帳號與另一正常帳號
@@ -2364,17 +2380,22 @@ func TestTermsAndPrivacyHardening(t *testing.T) {
 		t.Fatalf("verifyPassport without consent should not parse/record attempt, got %d", attemptCount)
 	}
 
-	// 2. 系統保留名稱（@admin、@taishe）不可註冊
+	// 2. 系統保留名稱（含 taishe_ 前綴）不可註冊，非官方網站路徑字不擋
 	code, v := request(t, "POST", srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1, "sod": sod, "accepted_terms": true})
 	if code != 200 {
 		t.Fatalf("verifyPassport with consent: %d", code)
 	}
-	for _, reserved := range []string{"admin", "taishe", "support"} {
+	for _, reserved := range []string{"admin", "taishe", "taishe_official", "taishe_tw", "support", "verify"} {
 		if c, _ := request(t, "POST", srv.URL+"/api/accounts", "", map[string]any{
 			"ticket": v["ticket"], "handle": reserved, "accepted_terms": true,
 		}); c != 409 {
 			t.Fatalf("reserved handle %s: got %d, want 409", reserved, c)
 		}
+	}
+	if c, _ := request(t, "POST", srv.URL+"/api/accounts", "", map[string]any{
+		"ticket": v["ticket"], "handle": "hot", "accepted_terms": true,
+	}); c != 201 {
+		t.Fatalf("non-reserved handle hot: got %d, want 201", c)
 	}
 
 	// 3. 刪除留言與刪除帳號不可在對方通知殘留文字
@@ -3351,7 +3372,7 @@ func TestVerifyKeyAndKeycheck(t *testing.T) {
 	defer freshDB.Close()
 
 	// 未初始化前：verifyDBKey 必敗，adminKeycheckDB 唯讀回空
-	if err := verifyDBKey(freshDB, keyA); err == nil {
+	if err := verifyDBKey(t.Context(), freshDB, newLocalVerifier(keyA)); err == nil {
 		t.Fatalf("uninitialized DB must fail verifyDBKey")
 	}
 	var buf bytes.Buffer
@@ -3376,12 +3397,12 @@ func TestVerifyKeyAndKeycheck(t *testing.T) {
 	if err := adminKeycheckDB(freshPath, &buf); err != nil || strings.TrimSpace(buf.String()) != wantCheckHex {
 		t.Fatalf("adminKeycheckDB after init: err=%v out=%q", err, buf.String())
 	}
-	if err := verifyDBKey(freshDB, keyA); err != nil {
+	if err := verifyDBKey(t.Context(), freshDB, newLocalVerifier(keyA)); err != nil {
 		t.Fatalf("verifyDBKey with matching key failed: %v", err)
 	}
 
 	// 錯誤金鑰：verifyDBKey 必敗，即使加 --force 也絕不覆寫既有 meta.dedup_check
-	if err := verifyDBKey(freshDB, keyB); err == nil {
+	if err := verifyDBKey(t.Context(), freshDB, newLocalVerifier(keyB)); err == nil {
 		t.Fatalf("verifyDBKey with wrong key must fail")
 	}
 	t.Setenv("TAISHE_VERIFY_KEY", keyBHex)
@@ -3492,7 +3513,7 @@ func TestRevokedPassportsEnforcement(t *testing.T) {
 	// 1. 尚未載入名單（或 nil）一律 fail-closed 回 503，不放行
 	coldDB := openDB(filepath.Join(t.TempDir(), "cold.db"))
 	defer coldDB.Close()
-	coldSrv := httptest.NewServer(routes(t.Context(), coldDB, loose, verifyKey, nil))
+	coldSrv := httptest.NewServer(routes(t.Context(), coldDB, loose, newLocalVerifier(verifyKey), nil))
 	defer coldSrv.Close()
 	dg1Cold, sodCold := fakePassportDoc(t, root, rootKey, "309999999", nextTaiwanID(), "900101", time.Now().AddDate(5, 0, 0))
 	if code, out := request(t, "POST", coldSrv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1Cold, "sod": sodCold, "accepted_terms": true}); code != 503 || out["code"] != "revoked_unavailable" {
@@ -3508,7 +3529,7 @@ func TestRevokedPassportsEnforcement(t *testing.T) {
 	revoked := newStaticRevokedStore("301234567", "302222222", "308888888", "D88888888")
 	db := openDB(filepath.Join(t.TempDir(), "revoked.db"))
 	defer db.Close()
-	srv := httptest.NewServer(routes(t.Context(), db, loose, verifyKey, revoked))
+	srv := httptest.NewServer(routes(t.Context(), db, loose, newLocalVerifier(verifyKey), revoked))
 	defer srv.Close()
 
 	// 已註銷普通護照不能註冊
@@ -4880,5 +4901,307 @@ func TestRankedPostsQueryPlanAndAuthorIndex(t *testing.T) {
 	) SELECT id, score FROM top_ids`, 0, 3, "2026-01-01T00:00:00Z", maxID, maxID, 31)
 	if !strings.Contains(boardPlan, "forum_posts_board_created") || strings.Contains(boardPlan, "CORRELATED SCALAR SUBQUERY") {
 		t.Fatalf("board ranked top_ids plan unexpected:\n%s", boardPlan)
+	}
+}
+
+func TestRemoteVerifierAndMigrateDedupV2(t *testing.T) {
+	// 1. SigV4 CanonicalURI：S3 單次編碼，Lambda 等非 S3 服務二次編碼（: -> %3A -> %253A）
+	arn := "arn:aws:lambda:ap-east-2:123456789012:function:taishe-passport-verifier:prod"
+	lambdaURL, err := url.Parse("https://lambda.ap-east-2.amazonaws.com/2015-03-31/functions/" + awsURIEscape(arn, false) + "/invocations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLambdaCanonical := "/2015-03-31/functions/arn%253Aaws%253Alambda%253Aap-east-2%253A123456789012%253Afunction%253Ataishe-passport-verifier%253Aprod/invocations"
+	if got := sigV4CanonicalURI("lambda", lambdaURL); got != wantLambdaCanonical {
+		t.Fatalf("lambda canonical URI mismatch:\ngot:  %s\nwant: %s", got, wantLambdaCanonical)
+	}
+	s3URL, _ := url.Parse("https://bucket.s3.ap-east-2.amazonaws.com/media/abc%201.jpg")
+	if got := sigV4CanonicalURI("s3", s3URL); got != "/media/abc%201.jpg" {
+		t.Fatalf("s3 canonical URI mismatch: %s", got)
+	}
+
+	// 2. loadDedupVerifier fail-closed：必須帶固定別名/版本且嚴禁同時留有本機明文金鑰
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	t.Setenv("TAISHE_VERIFY_KEY_FILE", "")
+	t.Setenv("TAISHE_VERIFY_KEY", "")
+	for _, badARN := range []string{
+		"taishe-passport-verifier",
+		"arn:aws:lambda:ap-east-2:123456789012:function:taishe-passport-verifier",
+		"arn:aws:lambda:ap-east-2:123456789012:function:taishe-passport-verifier:$LATEST",
+	} {
+		t.Setenv("TAISHE_VERIFIER_ARN", badARN)
+		if _, err := loadDedupVerifier(); err == nil {
+			t.Fatalf("expected loadDedupVerifier to reject unqualified/$LATEST ARN %q", badARN)
+		}
+	}
+	t.Setenv("TAISHE_VERIFIER_ARN", arn)
+	t.Setenv("TAISHE_VERIFY_KEY", strings.Repeat("7", 64))
+	if _, err := loadDedupVerifier(); err == nil {
+		t.Fatalf("must refuse startup when TAISHE_VERIFIER_ARN and TAISHE_VERIFY_KEY coexist")
+	}
+	t.Setenv("TAISHE_VERIFY_KEY", "")
+	credDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(credDir, "verify-key"), []byte(strings.Repeat("7", 64)), 0o600)
+	t.Setenv("CREDENTIALS_DIRECTORY", credDir)
+	if _, err := loadDedupVerifier(); err == nil {
+		t.Fatalf("must refuse startup when TAISHE_VERIFIER_ARN and CREDENTIALS_DIRECTORY/verify-key coexist")
+	}
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+
+	// 3. 準備 mock KMS（雙層金鑰）與 mock Lambda 驗證器，跑完 v1 -> v2 原地遷移並實測端對端護照驗證
+	root, rootKey, cscaPath := sharedCSCA(t)
+	t.Setenv("TAISHE_CSCA", cscaPath)
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIATESTACCESSKEY")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "testsecretkeyforlocalmock")
+	t.Setenv("AWS_SESSION_TOKEN", "testsessiontoken")
+
+	keyInner := bytes.Repeat([]byte{7}, 32)
+	keyOuter := bytes.Repeat([]byte{11}, 32)
+	keyWrong := bytes.Repeat([]byte{13}, 32)
+	const (
+		innerARN = "arn:aws:kms:ap-east-2:123456789012:key/11111111-1111-1111-1111-111111111111"
+		outerARN = "arn:aws:kms:ap-east-2:123456789012:key/22222222-2222-2222-2222-222222222222"
+		wrongARN = "arn:aws:kms:ap-east-2:123456789012:key/33333333-3333-3333-3333-333333333333"
+	)
+	kmsKeys := map[string][]byte{innerARN: keyInner, outerARN: keyOuter, wrongARN: keyWrong}
+	var kmsCalls atomic.Int64
+	kmsMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Amz-Target") != "TrentService.GenerateMac" {
+			http.Error(w, "bad target", 400)
+			return
+		}
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ") {
+			http.Error(w, "missing sigv4", 403)
+			return
+		}
+		var in struct {
+			KeyId        string `json:"KeyId"`
+			MacAlgorithm string `json:"MacAlgorithm"`
+			Message      string `json:"Message"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.MacAlgorithm != "HMAC_SHA_256" {
+			http.Error(w, "bad payload", 400)
+			return
+		}
+		k, ok := kmsKeys[in.KeyId]
+		if !ok {
+			http.Error(w, "unknown key", 404)
+			return
+		}
+		msg, err := base64.StdEncoding.DecodeString(in.Message)
+		if err != nil {
+			http.Error(w, "bad message", 400)
+			return
+		}
+		kmsCalls.Add(1)
+		mac := dedupMAC(k, string(msg))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"KeyId":        in.KeyId,
+			"Mac":          base64.StdEncoding.EncodeToString(mac),
+			"MacAlgorithm": "HMAC_SHA_256",
+		})
+	}))
+	defer kmsMock.Close()
+
+	kv := &kmsVerifier{
+		innerKeyID: innerARN,
+		outerKeyID: outerARN,
+		region:     "ap-east-2",
+		endpoint:   kmsMock.URL,
+		creds:      &awsCreds{},
+	}
+
+	// 直接測驗證器在驗章失敗與過期時絕不呼叫 KMS
+	beforeBad := kmsCalls.Load()
+	dg1Exp, sodExp := fakePassport(t, root, rootKey, "A123456789", time.Now().AddDate(0, 0, -2))
+	if resp := kv.handle(t.Context(), verifierRequest{Action: "verify", DG1: dg1Exp, SOD: sodExp}); resp.Code != "expired" {
+		t.Fatalf("verifier should reject expired passport, got %+v", resp)
+	}
+	if resp := kv.handle(t.Context(), verifierRequest{Action: "verify", DG1: []byte("bad"), SOD: []byte("bad")}); resp.Code != "invalid" {
+		t.Fatalf("verifier should reject forged passport, got %+v", resp)
+	}
+	if resp := kv.handle(t.Context(), verifierRequest{Action: "unknown"}); resp.Code != "bad_action" {
+		t.Fatalf("verifier should reject unknown action, got %+v", resp)
+	}
+	if kmsCalls.Load() != beforeBad {
+		t.Fatalf("verifier must never call KMS when passport verification fails")
+	}
+
+	lambdaMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wantPath := "/2015-03-31/functions/" + awsURIEscape(arn, false) + "/invocations"
+		if r.URL.EscapedPath() != wantPath {
+			http.Error(w, "bad path: "+r.URL.EscapedPath(), 404)
+			return
+		}
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ") {
+			http.Error(w, "missing sigv4", 403)
+			return
+		}
+		var req verifierRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", 400)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(kv.handle(r.Context(), req))
+	}))
+	defer lambdaMock.Close()
+
+	// 建立含四張去重資料表的 v1 正式模擬庫
+	dbPath := filepath.Join(t.TempDir(), "prod-v1.db")
+	db := openDB(dbPath)
+	defer db.Close()
+	t.Setenv("TAISHE_VERIFIER_ARN", "")
+	t.Setenv("TAISHE_VERIFY_KEY", hex.EncodeToString(keyInner))
+	var buf bytes.Buffer
+	if err := runAdminDB(db, []string{"keycheck", "init"}, &buf); err != nil {
+		t.Fatalf("init v1 db: %v", err)
+	}
+
+	v1Srv := httptest.NewServer(routes(t.Context(), db, loose, newLocalVerifier(keyInner), newStaticRevokedStore()))
+	dg1Cit, sodCit := fakePassport(t, root, rootKey, "A123456789", time.Now().AddDate(3, 0, 0))
+	code, vCit := request(t, "POST", v1Srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1Cit, "sod": sodCit, "accepted_terms": true})
+	if code != 200 {
+		t.Fatalf("v1 verify citizen: %d %v", code, vCit)
+	}
+	if code, _ := request(t, "POST", v1Srv.URL+"/api/accounts", "", map[string]any{"ticket": vCit["ticket"], "handle": "v1_citizen", "accepted_terms": true}); code != 201 {
+		t.Fatalf("v1 create citizen: %d", code)
+	}
+	dg1NWOHR, sodNWOHR := fakePassportDoc(t, root, rootKey, "301111111", "", "900101", time.Now().AddDate(4, 0, 0))
+	code, vNWOHR := request(t, "POST", v1Srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1NWOHR, "sod": sodNWOHR, "accepted_terms": true})
+	if code != 200 {
+		t.Fatalf("v1 verify nwohr: %d %v", code, vNWOHR)
+	}
+	if code, _ := request(t, "POST", v1Srv.URL+"/api/accounts", "", map[string]any{"ticket": vNWOHR["ticket"], "handle": "v1_nwohr", "accepted_terms": true}); code != 201 {
+		t.Fatalf("v1 create nwohr: %d", code)
+	}
+	v1Srv.Close()
+
+	// 補入 cooldown、banned_identities、帶 dedup_key 與 NULL dedup_key 的 legal_holds
+	coolV1 := dedupMAC(keyInner, "B123456789")
+	banV1 := dedupMAC(keyInner, "C123456789")
+	citV1 := dedupMAC(keyInner, "A123456789")
+	futureUntil := time.Now().UTC().AddDate(0, 1, 0).Format(time.RFC3339)
+	if _, err := db.Exec(`INSERT INTO passport_cooldowns (dedup_key, until) VALUES (?, ?)`, coolV1, futureUntil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO banned_identities (dedup_key, case_code, rule, created_at) VALUES (?, 'TS-2027-0001', '規則 14', ?)`, banV1, now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO legal_holds (trigger_kind, target_kind, target_id, author_handle, snapshot_json, dedup_key, created_at, expires_at) VALUES ('report', 'post', 1, 'v1_citizen', '{}', ?, ?, ?)`, citV1, now(), futureUntil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO legal_holds (trigger_kind, target_kind, target_id, author_handle, snapshot_json, dedup_key, created_at, expires_at) VALUES ('dispute', 'post', 2, 'v1_nwohr', '{}', NULL, ?, ?)`, now(), futureUntil); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. 外層 KMS 金鑰錯誤時，交叉檢查必須在動庫前攔截
+	t.Setenv("TAISHE_VERIFY_KEY", "")
+	t.Setenv("TAISHE_VERIFIER_ARN", arn)
+	t.Setenv("TAISHE_LAMBDA", lambdaMock.URL)
+	t.Setenv("TAISHE_KMS", kmsMock.URL)
+	t.Setenv("TAISHE_KMS_OUTER_KEY_ID", wrongARN)
+	buf.Reset()
+	if err := runAdminDB(db, []string{"migrate-dedup-v2"}, &buf); err == nil {
+		t.Fatalf("migrate-dedup-v2 must abort when outer KMS key mismatches Lambda")
+	}
+
+	// 5. dry-run 不得更動資料庫
+	t.Setenv("TAISHE_KMS_OUTER_KEY_ID", outerARN)
+	buf.Reset()
+	if err := runAdminDB(db, []string{"migrate-dedup-v2", "--dry-run"}, &buf); err != nil {
+		t.Fatalf("migrate-dedup-v2 --dry-run failed: %v", err)
+	}
+	var schemeAfterDry string
+	_ = db.QueryRow(`SELECT value FROM meta WHERE key = 'dedup_scheme'`).Scan(&schemeAfterDry)
+	if schemeAfterDry != dedupSchemeV1 {
+		t.Fatalf("dry-run modified dedup_scheme to %q", schemeAfterDry)
+	}
+
+	// 6. 正式遷移並驗證 v2 固定答案向量與四張表完整性
+	buf.Reset()
+	if err := runAdminDB(db, []string{"migrate-dedup-v2"}, &buf); err != nil {
+		t.Fatalf("migrate-dedup-v2 failed: %v", err)
+	}
+	wantCheckV2 := hex.EncodeToString(dedupMAC(keyOuter, string(dedupMAC(keyInner, dedupCheckLabel))))
+	wantCitV2 := dedupMAC(keyOuter, string(citV1))
+	wantNWOHRV2 := dedupMAC(keyOuter, string(dedupMAC(keyInner, "pno:301111111")))
+	wantCoolV2 := dedupMAC(keyOuter, string(coolV1))
+	wantBanV2 := dedupMAC(keyOuter, string(banV1))
+
+	var gotScheme, gotCheck string
+	_ = db.QueryRow(`SELECT value FROM meta WHERE key = 'dedup_scheme'`).Scan(&gotScheme)
+	_ = db.QueryRow(`SELECT value FROM meta WHERE key = 'dedup_check'`).Scan(&gotCheck)
+	if gotScheme != dedupSchemeV2 || gotCheck != wantCheckV2 {
+		t.Fatalf("meta after migrate: scheme=%q check=%q want=%q", gotScheme, gotCheck, wantCheckV2)
+	}
+	var gotCit, gotNWOHR, gotCool, gotBan, gotHold []byte
+	_ = db.QueryRow(`SELECT dedup_key FROM users WHERE handle = 'v1_citizen'`).Scan(&gotCit)
+	_ = db.QueryRow(`SELECT dedup_key FROM users WHERE handle = 'v1_nwohr'`).Scan(&gotNWOHR)
+	_ = db.QueryRow(`SELECT dedup_key FROM passport_cooldowns`).Scan(&gotCool)
+	_ = db.QueryRow(`SELECT dedup_key FROM banned_identities`).Scan(&gotBan)
+	_ = db.QueryRow(`SELECT dedup_key FROM legal_holds WHERE target_id = 1`).Scan(&gotHold)
+	if !bytes.Equal(gotCit, wantCitV2) || !bytes.Equal(gotNWOHR, wantNWOHRV2) || !bytes.Equal(gotCool, wantCoolV2) || !bytes.Equal(gotBan, wantBanV2) || !bytes.Equal(gotHold, wantCitV2) {
+		t.Fatalf("migrated dedup_key mismatch across tables")
+	}
+	var nullHoldCount int
+	_ = db.QueryRow(`SELECT count(*) FROM legal_holds WHERE target_id = 2 AND dedup_key IS NULL`).Scan(&nullHoldCount)
+	if nullHoldCount != 1 {
+		t.Fatalf("NULL legal_hold dedup_key should stay NULL")
+	}
+
+	// 重複遷移必須拒絕
+	if err := runAdminDB(db, []string{"migrate-dedup-v2"}, &buf); err == nil {
+		t.Fatalf("duplicate migrate-dedup-v2 must fail")
+	}
+
+	// 7. 切到純遠端驗證器模式（主機零明文金鑰）啟動 API，驗證舊帳號、換新照、封鎖、冷卻與全新註冊全數正常
+	remoteV, err := loadDedupVerifier()
+	if err != nil {
+		t.Fatalf("loadDedupVerifier remote: %v", err)
+	}
+	if err := verifyDBKey(t.Context(), db, remoteV); err != nil {
+		t.Fatalf("verifyDBKey remote v2 failed: %v", err)
+	}
+	buf.Reset()
+	if err := runAdminDB(db, []string{"keycheck", "verify"}, &buf); err != nil || !strings.Contains(buf.String(), wantCheckV2) {
+		t.Fatalf("admin keycheck verify remote failed: err=%v out=%q", err, buf.String())
+	}
+
+	v2Srv := httptest.NewServer(routes(t.Context(), db, loose, remoteV, newStaticRevokedStore()))
+	defer v2Srv.Close()
+
+	// 舊帳號刷原護照：必回 409 taken
+	if code, out := request(t, "POST", v2Srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1Cit, "sod": sodCit, "accepted_terms": true}); code != 409 || out["code"] != "taken" {
+		t.Fatalf("existing v1 citizen under v2 verifier should return 409 taken, got %d %v", code, out)
+	}
+	// 舊帳號刷效期更新的新護照：必回 200 replaces=true
+	dg1CitNew, sodCitNew := fakePassport(t, root, rootKey, "A123456789", time.Now().AddDate(8, 0, 0))
+	if code, out := request(t, "POST", v2Srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1CitNew, "sod": sodCitNew, "accepted_terms": true}); code != 200 || out["replaces"] != true {
+		t.Fatalf("existing v1 citizen newer passport should return replaces=true, got %d %v", code, out)
+	}
+	// 既有永久停權身分：必回 403 banned
+	dg1Ban, sodBan := fakePassport(t, root, rootKey, "C123456789", time.Now().AddDate(5, 0, 0))
+	if code, out := request(t, "POST", v2Srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1Ban, "sod": sodBan, "accepted_terms": true}); code != 403 || out["code"] != "banned" {
+		t.Fatalf("migrated banned identity should return 403 banned, got %d %v", code, out)
+	}
+	// 既有冷卻期身分：必回 409 cooldown
+	dg1Cool, sodCool := fakePassport(t, root, rootKey, "B123456789", time.Now().AddDate(5, 0, 0))
+	if code, out := request(t, "POST", v2Srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1Cool, "sod": sodCool, "accepted_terms": true}); code != 409 || out["code"] != "cooldown" {
+		t.Fatalf("migrated cooldown identity should return 409 cooldown, got %d %v", code, out)
+	}
+	// 全新身分在 v2 模式下建帳：寫入精確雙層 HMAC
+	dg1Fresh, sodFresh := fakePassport(t, root, rootKey, "D123456789", time.Now().AddDate(5, 0, 0))
+	code, vFresh := request(t, "POST", v2Srv.URL+"/api/passport/verify", "", map[string]any{"dg1": dg1Fresh, "sod": sodFresh, "accepted_terms": true})
+	if code != 200 {
+		t.Fatalf("v2 fresh verify: %d %v", code, vFresh)
+	}
+	if code, _ := request(t, "POST", v2Srv.URL+"/api/accounts", "", map[string]any{"ticket": vFresh["ticket"], "handle": "v2_fresh", "accepted_terms": true}); code != 201 {
+		t.Fatalf("v2 create fresh: %d", code)
+	}
+	var storedFresh []byte
+	_ = db.QueryRow(`SELECT dedup_key FROM users WHERE handle = 'v2_fresh'`).Scan(&storedFresh)
+	wantFreshV2 := dedupMAC(keyOuter, string(dedupMAC(keyInner, "D123456789")))
+	if !bytes.Equal(storedFresh, wantFreshV2) {
+		t.Fatalf("v2 fresh dedup_key mismatch")
 	}
 }

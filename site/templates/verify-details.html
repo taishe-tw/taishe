@@ -47,7 +47,7 @@
 <section class="qa" id="privacy">
 <h2><a href="#privacy">3. 晶片內實際讀取哪些檔案？加密代碼怎麼計算？</a></h2>
 <p>App 只向晶片請求 <code>DG1</code>（資料頁機讀文字）與 <code>SOD</code>（安全物件），不讀取晶片裡的臉部影像（<code>DG2</code>）或其他選用資料群（<code>DG11</code>～<code>DG13</code> 等）。</p>
-<p>驗章通過的當下，伺服器會把 <code>DG1</code> 裡的證件號碼搭配獨立保管的金鑰執行單向運算（HMAC-SHA256），不儲存你的姓名、照片或證件號碼，只將算出的加密代碼與護照效期日期存進資料庫，原始的 <code>DG1</code> 與 <code>SOD</code> 隨即自記憶體釋放、不寫入日誌。伺服器開機時會核對金鑰與資料庫的校驗指紋，避免換機或設定錯誤時混用不同金鑰。這組加密代碼的法律定性、外洩邊界、刪帳冷卻與永久停權保存規則，見<a href="/privacy#passport">隱私政策第 3 條</a>與<a href="/privacy#retention">第 4 條</a>。</p>
+<p>驗章通過的當下，台北主伺服器本身不持有任何護照驗證金鑰，也沒有直接呼叫金鑰的權限，而是將 <code>DG1</code> 與 <code>SOD</code> 送往獨立 AWS 帳號內、無資料庫的台北區獨立驗證器（AWS Lambda）。獨立驗證器會再次獨立驗證外交部簽章與效期，確認通過後才呼叫台北區 AWS KMS 硬體安全模組（FIPS 140-3 HSM）對證件號碼執行雙層單向運算（HMAC-SHA256），不儲存你的姓名、照片或證件號碼，只把算出的加密代碼與護照效期日期存進主機資料庫，原始的 <code>DG1</code> 與 <code>SOD</code> 隨即自記憶體釋放、不寫入日誌。獨立驗證器另配有異常呼叫自動停用金鑰的斷路器；主伺服器開機時也會向獨立驗證器核對資料庫綁定的校驗指紋，避免換機或設定錯誤時混用不同金鑰。這組加密代碼的法律定性、外洩邊界、刪帳冷卻與永久停權保存規則，見<a href="/privacy#passport">隱私政策第 3 條</a>與<a href="/privacy#retention">第 4 條</a>。</p>
 </section>
 
 <section class="qa" id="limits">

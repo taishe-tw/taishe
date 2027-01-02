@@ -1,3 +1,5 @@
+//go:build !verifier
+
 package main
 
 import (
@@ -6,27 +8,20 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdsa"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
-	_ "crypto/sha512"
 	"crypto/subtle"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"database/sql"
 	"embed"
-	"encoding/asn1"
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -39,7 +34,6 @@ import (
 	"log"
 	"maps"
 	"math"
-	"math/big"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -70,7 +64,7 @@ func main() {
 		runAdminCLI(os.Args[2:])
 		return
 	}
-	verifyKey, err := loadVerifyKey()
+	verifier, err := loadDedupVerifier()
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -78,21 +72,24 @@ func main() {
 	dbPath := envOr("TAISHE_DB", "taishe.db")
 	db := openDB(dbPath)
 	defer db.Close()
-	if err := verifyDBKey(db, verifyKey); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	keyCtx, keyCancel := context.WithTimeout(ctx, 15*time.Second)
+	err = verifyDBKey(keyCtx, db, verifier)
+	keyCancel()
+	if err != nil {
 		log.Fatal(err)
 	}
 	revoked := newRevokedStore(revokedCachePath(dbPath))
 	if err := revoked.load(); err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Printf("載入已註銷護照快取失敗，將重新同步：%v", err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	// 預設聽所有介面，真機才連得到 Mac；正式環境設成只聽本機
 	addr := envOr("TAISHE_ADDR", ":8091")
 	log.Printf("台社 server listening on %s", addr)
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           logging(routes(ctx, db, defaultCaps, verifyKey, revoked)),
+		Handler:           logging(routes(ctx, db, defaultCaps, verifier, revoked)),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -112,10 +109,25 @@ func main() {
 	}
 }
 
-const (
-	dedupSchemeV1   = "1"
-	dedupCheckLabel = "\x00taishe/dedup-check/v1"
-)
+func loadDedupVerifier() (*dedupVerifier, error) {
+	if arn := strings.TrimSpace(os.Getenv("TAISHE_VERIFIER_ARN")); arn != "" {
+		// 正式跨帳號驗證模式嚴禁主機同時存在本機明文金鑰，防止殘留舊檔或誤設
+		if dir := os.Getenv("CREDENTIALS_DIRECTORY"); dir != "" {
+			if _, err := os.Stat(filepath.Join(dir, "verify-key")); err == nil {
+				return nil, errors.New("已啟用 TAISHE_VERIFIER_ARN，但同時偵測到本機 verify-key 憑證，拒絕啟動")
+			}
+		}
+		if strings.TrimSpace(os.Getenv("TAISHE_VERIFY_KEY_FILE")) != "" || strings.TrimSpace(os.Getenv("TAISHE_VERIFY_KEY")) != "" {
+			return nil, errors.New("已啟用 TAISHE_VERIFIER_ARN，不可同時設定 TAISHE_VERIFY_KEY 或 TAISHE_VERIFY_KEY_FILE")
+		}
+		return newRemoteVerifier(arn, strings.TrimSpace(os.Getenv("TAISHE_VERIFIER_REGION")), strings.TrimSpace(os.Getenv("TAISHE_LAMBDA")))
+	}
+	key, err := loadVerifyKey()
+	if err != nil {
+		return nil, err
+	}
+	return newLocalVerifier(key), nil
+}
 
 func loadVerifyKey() ([]byte, error) {
 	var raw, source string
@@ -141,7 +153,7 @@ func loadVerifyKey() ([]byte, error) {
 		}
 	}
 	if !found {
-		return nil, errors.New("缺少驗證金鑰（請透過 systemd LoadCredential=verify-key、TAISHE_VERIFY_KEY_FILE 或 TAISHE_VERIFY_KEY 提供 64 碼十六進位金鑰）")
+		return nil, errors.New("缺少驗證金鑰（請設定 TAISHE_VERIFIER_ARN，或透過 LoadCredential=verify-key、TAISHE_VERIFY_KEY_FILE、TAISHE_VERIFY_KEY 提供 64 碼十六進位金鑰）")
 	}
 	trimmed := strings.TrimSpace(raw)
 	if len(trimmed) != 64 {
@@ -154,19 +166,10 @@ func loadVerifyKey() ([]byte, error) {
 	return key, nil
 }
 
-func dedupMAC(key []byte, raw string) []byte {
-	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(raw))
-	return mac.Sum(nil)
-}
-
-func dedupCheckHex(key []byte) string {
-	return hex.EncodeToString(dedupMAC(key, dedupCheckLabel))
-}
-
-func verifyDBKey(db *sql.DB, key []byte) error {
-	if len(key) != 32 {
-		return fmt.Errorf("驗證金鑰長度必須為 32 bytes，目前為 %d bytes", len(key))
+func verifyDBKey(ctx context.Context, db *sql.DB, v *dedupVerifier) error {
+	wantScheme, wantCheck, err := v.keycheck(ctx)
+	if err != nil {
+		return err
 	}
 	var scheme, stored string
 	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'dedup_scheme'`).Scan(&scheme); err != nil {
@@ -175,8 +178,8 @@ func verifyDBKey(db *sql.DB, key []byte) error {
 		}
 		return fmt.Errorf("讀取 meta.dedup_scheme 失敗：%w", err)
 	}
-	if scheme != dedupSchemeV1 {
-		return fmt.Errorf("資料庫的 dedup_scheme=%q 與此版本支援的 %q 不符", scheme, dedupSchemeV1)
+	if scheme != wantScheme {
+		return fmt.Errorf("資料庫的 dedup_scheme=%q 與目前驗證器方案 %q 不符", scheme, wantScheme)
 	}
 	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'dedup_check'`).Scan(&stored); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -184,8 +187,7 @@ func verifyDBKey(db *sql.DB, key []byte) error {
 		}
 		return fmt.Errorf("讀取 meta.dedup_check 失敗：%w", err)
 	}
-	want := dedupCheckHex(key)
-	if subtle.ConstantTimeCompare([]byte(stored), []byte(want)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(stored), []byte(wantCheck)) != 1 {
 		return errors.New("載入的驗證金鑰與資料庫綁定的校驗值不符，拒絕啟動以防污染去重資料")
 	}
 	return nil
@@ -193,7 +195,7 @@ func verifyDBKey(db *sql.DB, key []byte) error {
 
 type server struct {
 	db             *sql.DB
-	verifyKey      []byte
+	verifier       *dedupVerifier
 	caps           caps
 	logins         *throttle
 	passkeyLogins  *throttle
@@ -230,7 +232,7 @@ type server struct {
 	reportAlertAt      time.Time
 }
 
-func routes(ctx context.Context, db *sql.DB, c caps, verifyKey []byte, revoked *revokedStore) http.Handler {
+func routes(ctx context.Context, db *sql.DB, c caps, verifier *dedupVerifier, revoked *revokedStore) http.Handler {
 	wa, err := webauthn.New(&webauthn.Config{
 		RPID:          rpID,
 		RPDisplayName: "台社",
@@ -245,7 +247,7 @@ func routes(ctx context.Context, db *sql.DB, c caps, verifyKey []byte, revoked *
 	}
 	s := &server{
 		db:                 db,
-		verifyKey:          bytes.Clone(verifyKey),
+		verifier:           verifier,
 		caps:               c,
 		logins:             newThrottle(),
 		passkeyLogins:      newThrottle(),
@@ -354,6 +356,7 @@ func routes(ctx context.Context, db *sql.DB, c caps, verifyKey []byte, revoked *
 	mux.HandleFunc("GET /b/icon/{name}", webIcon)
 	mux.HandleFunc("GET /b/{id}", s.webBoard)
 	mux.HandleFunc("GET /b/{id}/{$}", webTrimSlash)
+	mux.HandleFunc("GET /p/focus.js", webFocusScript)
 	mux.HandleFunc("GET /p/{id}", s.webPost)
 	mux.HandleFunc("GET /p/{id}/{$}", webTrimSlash)
 	mux.HandleFunc("GET /cases", s.webCases)
@@ -449,17 +452,20 @@ type account struct {
 
 var (
 	handleRe        = regexp.MustCompile(`^[a-z0-9_]{3,20}$`)
+	// 僅限防冒充官方與客服安全稱呼（個人頁採 /@帳號，不與網站路由衝突）。
 	reservedHandles = map[string]bool{
-		"admin": true, "administrator": true, "taishe": true, "official": true,
-		"support": true, "system": true, "security": true, "staff": true,
-		"root": true, "moderator": true, "mod": true, "help": true,
-		"contact": true, "privacy": true, "terms": true, "rules": true,
-		"guide": true, "about": true, "verify": true, "open": true,
-		"log": true, "hot": true, "api": true, "webmaster": true, "postmaster": true,
+		"taishe": true,
+		"official": true, "admin": true, "administrator": true,
+		"moderator": true, "mod": true, "staff": true, "system": true,
+		"support": true, "help": true, "contact": true, "security": true, "verify": true,
 	}
 	urlRe     = regexp.MustCompile(`(?i)(https?://|www\.|[a-z0-9-]+\.(com|tw|net|org|io|app|me|co|gov|edu|cc|ly|gg|ai|dev|info|biz|tv|be|jp|cn|hk|us|uk)(/|\b))`)
 	mentionRe = regexp.MustCompile(`(^|[^a-zA-Z0-9_])@([a-zA-Z0-9_]{3,20})\b`)
 )
+
+func isReservedHandle(handle string) bool {
+	return reservedHandles[handle] || strings.HasPrefix(handle, "taishe_")
+}
 
 func cleanDisplayName(raw string) (string, bool) {
 	name := strings.TrimSpace(raw)
@@ -813,7 +819,7 @@ func (s *server) recordAttempt(result string, owner any) {
 }
 
 func (s *server) readPassport(w http.ResponseWriter, r *http.Request) ([]byte, string, bool, bool) {
-	if len(s.verifyKey) != 32 {
+	if s.verifier == nil {
 		writeError(w, http.StatusServiceUnavailable, "驗證功能尚未開放。")
 		return nil, "", false, false
 	}
@@ -883,7 +889,15 @@ func (s *server) readPassport(w http.ResponseWriter, r *http.Request) ([]byte, s
 		})
 		return nil, "", false, false
 	}
-	return dedupMAC(s.verifyKey, id), expiry.Format("2006-01-02"), minor && in.GuardianConsent, true
+	expStr := expiry.Format("2006-01-02")
+	dedup, err := s.verifier.dedup(r.Context(), in.DG1, in.SOD, id, expStr, minor)
+	if err != nil {
+		log.Printf("verifier dedup: %v", err)
+		s.recordAttempt("verifier_error", nil)
+		writeError(w, http.StatusServiceUnavailable, "驗證服務暫時無法使用，請稍後再試。")
+		return nil, "", false, false
+	}
+	return dedup, expStr, minor && in.GuardianConsent, true
 }
 
 func taipeiDate(rfc3339 string) string {
@@ -1000,7 +1014,7 @@ func (s *server) createAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "帳號長度為 3 到 20 個字元，只能使用小寫英文字母、數字和底線。")
 		return
 	}
-	if reservedHandles[handle] {
+	if isReservedHandle(handle) {
 		writeError(w, http.StatusConflict, "@"+handle+" 為系統保留名稱，請換一個。")
 		return
 	}
@@ -1931,7 +1945,7 @@ func (s *server) resetHandle(w http.ResponseWriter, r *http.Request, user int64)
 		writeError(w, http.StatusBadRequest, "帳號長度為 3 到 20 個字元，只能使用小寫英文字母、數字和底線。")
 		return
 	}
-	if reservedHandles[handle] {
+	if isReservedHandle(handle) {
 		writeError(w, http.StatusConflict, "@"+handle+" 為系統保留名稱，請換一個。")
 		return
 	}
@@ -2622,358 +2636,6 @@ func (s *server) deleteAccount(w http.ResponseWriter, r *http.Request, user int6
 	s.publicCache.clear()
 	s.removeMedia(removable)
 	w.WriteHeader(http.StatusNoContent)
-}
-
-//go:embed csca.pem
-var cscaPEM []byte
-
-var (
-	errForeign           = errors.New("不是台灣的護照")
-	errNotOrdinary       = errors.New("不是普通護照")
-	errUnderage          = errors.New("未滿 13 歲")
-	oidLDSSecurityObject = asn1.ObjectIdentifier{2, 23, 136, 1, 1, 1}
-	oidMessageDigest     = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 4}
-	oidRSAPSS            = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 10}
-	digests              = map[string]crypto.Hash{
-		"2.16.840.1.101.3.4.2.1": crypto.SHA256,
-		"2.16.840.1.101.3.4.2.2": crypto.SHA384,
-		"2.16.840.1.101.3.4.2.3": crypto.SHA512,
-		"2.16.840.1.101.3.4.2.4": crypto.SHA224,
-	}
-	idRe  = regexp.MustCompile(`^[A-Z][1289][0-9]{8}$`)
-	docRe = regexp.MustCompile(`^[A-Z0-9]{6,9}$`)
-)
-
-const maxDERDepth = 32
-
-func passportID(dg1, sod []byte) (string, string, time.Time, bool, error) {
-	var none time.Time
-	roots := cscaPEM
-	if path := os.Getenv("TAISHE_CSCA"); path != "" {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return "", "", none, false, err
-		}
-		roots = b
-	}
-	if len(dg1) > 4<<10 || len(sod) > 16<<10 {
-		return "", "", none, false, errors.New("護照資料太大")
-	}
-	// 先解析 DG1 確認發照國，否則真實外國護照會先在領務局 CSCA 驗章失敗，永遠拿不到外國護照專屬錯誤
-	dg1DER, _, err := der(dg1, 0)
-	if err != nil {
-		return "", "", none, false, fmt.Errorf("DG1 不是 BER：%w", err)
-	}
-	var outer, inner asn1.RawValue
-	if _, err := asn1.Unmarshal(dg1DER, &outer); err != nil || outer.Tag != 1 {
-		return "", "", none, false, errors.New("DG1 的外層不對")
-	}
-	if _, err := asn1.Unmarshal(outer.Bytes, &inner); err != nil || inner.Tag != 31 || len(inner.Bytes) != 88 {
-		return "", "", none, false, errors.New("DG1 不是護照的 MRZ")
-	}
-	mrz := string(inner.Bytes)
-	line := mrz[44:]
-	if mrz[0] != 'P' || mrz[2:5] != "TWN" || line[10:13] != "TWN" {
-		return "", "", none, false, errForeign
-	}
-	// 領事事務局已註銷護照名單（資料集 138746）僅收錄國人普通護照，拒絕外交（PD）與公務（PO）護照以免繞過註銷比對
-	if mrz[1] != '<' {
-		return "", "", none, false, errNotOrdinary
-	}
-	sod, _, err = der(sod, 0)
-	if err != nil {
-		return "", "", none, false, fmt.Errorf("SOD 不是 BER：%w", err)
-	}
-	var wrap asn1.RawValue
-	if _, err := asn1.Unmarshal(sod, &wrap); err != nil || wrap.Class != asn1.ClassApplication || wrap.Tag != 23 {
-		return "", "", none, false, errors.New("SOD 的外層不對")
-	}
-	var info struct {
-		Type    asn1.ObjectIdentifier
-		Content asn1.RawValue `asn1:"explicit,tag:0"`
-	}
-	if _, err := asn1.Unmarshal(wrap.Bytes, &info); err != nil {
-		return "", "", none, false, fmt.Errorf("SOD 的 ContentInfo：%w", err)
-	}
-	var signed struct {
-		Version int
-		Digests asn1.RawValue
-		Encap   struct {
-			Type    asn1.ObjectIdentifier
-			Content []byte `asn1:"explicit,tag:0"`
-		}
-		Certs   asn1.RawValue `asn1:"optional,tag:0"`
-		CRLs    asn1.RawValue `asn1:"optional,tag:1"`
-		Signers []struct {
-			Version   int
-			SID       asn1.RawValue
-			Digest    pkix.AlgorithmIdentifier
-			Attrs     asn1.RawValue `asn1:"tag:0"`
-			Algorithm pkix.AlgorithmIdentifier
-			Signature []byte
-			Unsigned  asn1.RawValue `asn1:"optional,tag:1"`
-		} `asn1:"set"`
-	}
-	if _, err := asn1.Unmarshal(info.Content.Bytes, &signed); err != nil {
-		return "", "", none, false, fmt.Errorf("SOD 的 SignedData：%w", err)
-	}
-	if len(signed.Signers) != 1 || !signed.Encap.Type.Equal(oidLDSSecurityObject) {
-		return "", "", none, false, errors.New("SOD 簽的不是一個簽署人的 LDSSecurityObject")
-	}
-	certs, err := x509.ParseCertificates(signed.Certs.Bytes)
-	if err != nil || len(certs) == 0 {
-		return "", "", none, false, fmt.Errorf("SOD 裡的 DS 憑證讀不了：%v", err)
-	}
-	var cscas []*x509.Certificate
-	for rest := roots; ; {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			break
-		}
-		if c, err := x509.ParseCertificate(block.Bytes); err == nil {
-			cscas = append(cscas, c)
-		}
-	}
-	signer := signed.Signers[0]
-	var sidIssuer []byte
-	var sidSerial *big.Int
-	var sidSKI []byte
-	if signer.SID.Class == asn1.ClassContextSpecific && signer.SID.Tag == 0 {
-		sidSKI = signer.SID.Bytes
-	} else {
-		var ias struct {
-			Issuer asn1.RawValue
-			Serial *big.Int
-		}
-		if _, perr := asn1.Unmarshal(signer.SID.FullBytes, &ias); perr == nil && ias.Serial != nil {
-			sidIssuer, sidSerial = ias.Issuer.FullBytes, ias.Serial
-		}
-	}
-	var ds, fallbackDS *x509.Certificate
-	for _, cert := range certs {
-		if cert.IsCA {
-			continue
-		}
-		if !slices.ContainsFunc(cscas, func(c *x509.Certificate) bool { return cert.CheckSignatureFrom(c) == nil }) {
-			continue
-		}
-		if len(sidSKI) > 0 && bytes.Equal(cert.SubjectKeyId, sidSKI) {
-			ds = cert
-			break
-		}
-		if sidSerial != nil && bytes.Equal(cert.RawIssuer, sidIssuer) && cert.SerialNumber.Cmp(sidSerial) == 0 {
-			ds = cert
-			break
-		}
-		if fallbackDS == nil {
-			fallbackDS = cert
-		}
-	}
-	if ds == nil {
-		ds = fallbackDS
-	}
-	if ds == nil {
-		return "", "", none, false, errors.New("DS 憑證不是領事事務局的 CSCA 簽的")
-	}
-	nowTime := time.Now()
-	if nowTime.Before(ds.NotBefore) || nowTime.After(ds.NotAfter) {
-		return "", "", none, false, errors.New("DS 憑證不在效期內")
-	}
-	hash, ok := digests[signer.Digest.Algorithm.String()]
-	if !ok {
-		return "", "", none, false, fmt.Errorf("SOD 用的雜湊 %v 不收", signer.Digest.Algorithm)
-	}
-	attrs := slices.Clone(signer.Attrs.FullBytes)
-	attrs[0] = 0x31
-	var list []struct {
-		Type   asn1.ObjectIdentifier
-		Values asn1.RawValue `asn1:"set"`
-	}
-	if _, err := asn1.UnmarshalWithParams(attrs, &list, "set"); err != nil {
-		return "", "", none, false, errors.New("SOD 的 signed attributes 不對")
-	}
-	var digest []byte
-	for _, a := range list {
-		if a.Type.Equal(oidMessageDigest) {
-			_, _ = asn1.Unmarshal(a.Values.Bytes, &digest)
-		}
-	}
-	h := hash.New()
-	h.Write(signed.Encap.Content)
-	if !bytes.Equal(digest, h.Sum(nil)) {
-		return "", "", none, false, errors.New("SOD 的 messageDigest 對不上")
-	}
-	h = hash.New()
-	h.Write(attrs)
-	sum := h.Sum(nil)
-	switch pub := ds.PublicKey.(type) {
-	case *rsa.PublicKey:
-		if signer.Algorithm.Algorithm.Equal(oidRSAPSS) {
-			err = rsa.VerifyPSS(pub, hash, sum, signer.Signature, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto, Hash: hash})
-		} else {
-			err = rsa.VerifyPKCS1v15(pub, hash, sum, signer.Signature)
-		}
-	case *ecdsa.PublicKey:
-		if !ecdsa.VerifyASN1(pub, sum, signer.Signature) {
-			err = errors.New("ECDSA")
-		}
-	default:
-		err = errors.New("不認得的公鑰")
-	}
-	if err != nil {
-		return "", "", none, false, fmt.Errorf("SOD 的簽章驗不過：%w", err)
-	}
-	var lds struct {
-		Version int
-		Hash    pkix.AlgorithmIdentifier
-		Groups  []struct {
-			Number int
-			Hash   []byte
-		}
-		Info asn1.RawValue `asn1:"optional"`
-	}
-	if _, err := asn1.Unmarshal(signed.Encap.Content, &lds); err != nil {
-		return "", "", none, false, errors.New("LDSSecurityObject 不對")
-	}
-	groupHash, ok := digests[lds.Hash.Algorithm.String()]
-	if !ok {
-		return "", "", none, false, fmt.Errorf("資料群用的雜湊 %v 不收", lds.Hash.Algorithm)
-	}
-	h = groupHash.New()
-	h.Write(dg1)
-	matched := false
-	for _, g := range lds.Groups {
-		matched = matched || g.Number == 1 && bytes.Equal(g.Hash, h.Sum(nil))
-	}
-	if !matched {
-		return "", "", none, false, errors.New("DG1 的雜湊對不上 SOD")
-	}
-	loc := time.FixedZone("Asia/Taipei", 8*60*60)
-	birth, err := time.ParseInLocation("060102", line[13:19], loc)
-	if err != nil {
-		return "", "", none, false, errors.New("MRZ 的出生日期不對")
-	}
-	nowTaipei := time.Now().In(loc)
-	// MRZ 出生年只有兩位數，落在未來時回推一百年（滿 100 歲以上受限於 MRZ 格式無法與幼童區分）
-	if birth.After(nowTaipei) {
-		birth = birth.AddDate(-100, 0, 0)
-	}
-	todayTaipei := time.Date(nowTaipei.Year(), nowTaipei.Month(), nowTaipei.Day(), 0, 0, 0, 0, loc)
-	if birth.AddDate(13, 0, 0).After(todayTaipei) {
-		return "", "", none, false, errUnderage
-	}
-	minor := birth.AddDate(18, 0, 0).After(todayTaipei)
-	expiry, err := time.ParseInLocation("060102", line[21:27], loc)
-	if err != nil {
-		return "", "", none, false, errors.New("MRZ 的效期不對")
-	}
-	doc := strings.TrimRight(line[0:9], "<")
-	if !docRe.MatchString(doc) {
-		return "", "", none, false, errors.New("MRZ 的護照號碼不對")
-	}
-	// 新式統一證號刻意不讀標示來源地的第 3 碼；無戶籍國民選用欄為空時改用護照號碼（依規範推論，待借實體護照補測）
-	id := strings.TrimRight(line[28:42], "<")
-	if id == "" {
-		return "pno:" + doc, doc, expiry, minor, nil
-	}
-	if !idRe.MatchString(id) {
-		return "", "", none, false, errors.New("MRZ 的選用欄不是證號")
-	}
-	return id, doc, expiry, minor, nil
-}
-
-func der(b []byte, depth int) ([]byte, []byte, error) {
-	if depth > maxDERDepth {
-		return nil, nil, errors.New("巢狀層數過深")
-	}
-	if len(b) < 2 {
-		return nil, nil, errors.New("太短")
-	}
-	n := 1
-	if b[0]&0x1f == 0x1f {
-		for n < len(b) && b[n]&0x80 != 0 {
-			n++
-		}
-		n++
-	}
-	if n >= len(b) {
-		return nil, nil, errors.New("標籤沒完")
-	}
-	tag, compound := b[:n], b[0]&0x20 != 0
-	size, body := int(b[n]), b[n+1:]
-	switch {
-	case size == 0x80:
-		if !compound {
-			return nil, nil, errors.New("primitive 的長度不定")
-		}
-		size = -1
-	case size > 0x80:
-		k := size & 0x7f
-		if k > 4 || k > len(body) {
-			return nil, nil, errors.New("長度太長")
-		}
-		size = 0
-		for _, c := range body[:k] {
-			size = size<<8 | int(c)
-		}
-		body = body[k:]
-	}
-	var content, rest []byte
-	if compound {
-		inner := body
-		if size >= 0 {
-			if size > len(body) {
-				return nil, nil, errors.New("長度超過資料")
-			}
-			inner, rest = body[:size], body[size:]
-		}
-		for {
-			if size < 0 && len(inner) >= 2 && inner[0] == 0 && inner[1] == 0 {
-				rest = inner[2:]
-				break
-			}
-			if size >= 0 && len(inner) == 0 {
-				break
-			}
-			child, more, err := der(inner, depth+1)
-			if err != nil {
-				return nil, nil, err
-			}
-			if b[0] == 0x24 {
-				if child[0] != 0x04 {
-					return nil, nil, errors.New("分段的 OCTET STRING 裡有別的東西")
-				}
-				header := 2
-				if child[1] > 0x80 {
-					header += int(child[1] & 0x7f)
-				}
-				content = append(content, child[header:]...)
-			} else {
-				content = append(content, child...)
-			}
-			inner = more
-		}
-	} else {
-		if size > len(body) {
-			return nil, nil, errors.New("長度超過資料")
-		}
-		content, rest = body[:size], body[size:]
-	}
-	if b[0] == 0x24 {
-		tag = []byte{0x04}
-	}
-	out := append([]byte{}, tag...)
-	if len(content) < 0x80 {
-		out = append(out, byte(len(content)))
-	} else {
-		var digits []byte
-		for l := len(content); l > 0; l >>= 8 {
-			digits = append([]byte{byte(l)}, digits...)
-		}
-		out = append(append(out, 0x80|byte(len(digits))), digits...)
-	}
-	return append(out, content...), rest, nil
 }
 
 const (
@@ -6285,13 +5947,7 @@ type bucket struct {
 	scanRegion, scanEndpoint string
 	alertTopic               string
 	snsRegion, snsEndpoint   string
-	mu                       sync.Mutex
-	keys                     awsKeys
-}
-
-type awsKeys struct {
-	id, secret, token string
-	expires           time.Time
+	creds                    awsCreds
 }
 
 func newBucket() *bucket {
@@ -6317,64 +5973,9 @@ func newBucket() *bucket {
 	}
 }
 
-var awsClient = &http.Client{Timeout: 30 * time.Second}
-
 func (b *bucket) request(service, region, method, target string, header map[string]string, body []byte) ([]byte, error) {
-	keys, err := b.credentials()
-	if err != nil {
-		return nil, err
-	}
-	at := time.Now().UTC()
-	sum := sha256.Sum256(body)
-	req, err := http.NewRequest(method, target, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("X-Amz-Date", at.Format("20060102T150405Z"))
-	req.Header.Set("X-Amz-Content-Sha256", hex.EncodeToString(sum[:]))
-	if keys.token != "" {
-		req.Header.Set("X-Amz-Security-Token", keys.token)
-	}
-	for k, v := range header {
-		req.Header.Set(k, v)
-	}
-	signed := []string{"host"}
-	for k := range req.Header {
-		if k := strings.ToLower(k); strings.HasPrefix(k, "x-amz-") {
-			signed = append(signed, k)
-		}
-	}
-	slices.Sort(signed)
-	var headers strings.Builder
-	for _, k := range signed {
-		v := req.Host
-		if k != "host" {
-			v = req.Header.Get(k)
-		}
-		headers.WriteString(k + ":" + strings.TrimSpace(v) + "\n")
-	}
-	canonical := method + "\n" + req.URL.Path + "\n\n" + headers.String() + "\n" + strings.Join(signed, ";") + "\n" + hex.EncodeToString(sum[:])
-	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+keys.id+"/"+at.Format("20060102")+"/"+region+"/"+service+"/aws4_request, SignedHeaders="+strings.Join(signed, ";")+", Signature="+signature(keys, at, region, service, canonical))
-	res, err := awsClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	out, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	if err == nil && res.StatusCode/100 != 2 {
-		err = &awsHTTPError{service: service, method: method, path: req.URL.Path, status: res.StatusCode, body: out}
-	}
+	out, _, err := sigV4Request(context.Background(), &b.creds, service, region, method, target, header, body)
 	return out, err
-}
-
-type awsHTTPError struct {
-	service, method, path string
-	status                int
-	body                  []byte
-}
-
-func (e *awsHTTPError) Error() string {
-	return fmt.Sprintf("%s %s %s: %d %.512s", e.service, e.method, e.path, e.status, e.body)
 }
 
 func (b *bucket) send(method, name, contentType string, body []byte) error {
@@ -6660,7 +6261,7 @@ func (b *bucket) link(method, name string, ttl time.Duration) (string, error) {
 	if method != http.MethodHead {
 		method = http.MethodGet
 	}
-	keys, err := b.credentials()
+	keys, err := b.creds.load()
 	if err != nil {
 		return "", err
 	}
@@ -6681,69 +6282,6 @@ func (b *bucket) link(method, name string, ttl time.Duration) (string, error) {
 	}
 	canonical := method + "\n/media/" + name + "\n" + query + "\nhost:" + endpoint.Host + "\n\nhost\nUNSIGNED-PAYLOAD"
 	return b.endpoint + "/media/" + name + "?" + query + "&X-Amz-Signature=" + signature(keys, at, b.region, "s3", canonical), nil
-}
-
-func signature(keys awsKeys, at time.Time, region, service, canonical string) string {
-	mac := func(key []byte, data string) []byte {
-		m := hmac.New(sha256.New, key)
-		m.Write([]byte(data))
-		return m.Sum(nil)
-	}
-	day := at.Format("20060102")
-	signing := mac(mac(mac(mac([]byte("AWS4"+keys.secret), day), region), service), "aws4_request")
-	sum := sha256.Sum256([]byte(canonical))
-	return hex.EncodeToString(mac(signing, "AWS4-HMAC-SHA256\n"+at.Format("20060102T150405Z")+"\n"+day+"/"+region+"/"+service+"/aws4_request\n"+hex.EncodeToString(sum[:])))
-}
-
-func (b *bucket) credentials() (awsKeys, error) {
-	if id := os.Getenv("AWS_ACCESS_KEY_ID"); id != "" {
-		return awsKeys{id: id, secret: os.Getenv("AWS_SECRET_ACCESS_KEY"), token: os.Getenv("AWS_SESSION_TOKEN")}, nil
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if time.Until(b.keys.expires) > 15*time.Minute {
-		return b.keys, nil
-	}
-	const imds = "http://169.254.169.254/latest"
-	client := &http.Client{Timeout: 2 * time.Second}
-	req, _ := http.NewRequest("PUT", imds+"/api/token", nil)
-	req.Header.Set("X-aws-ec2-metadata-token-ttl-seconds", "60")
-	res, err := client.Do(req)
-	if err != nil {
-		return awsKeys{}, fmt.Errorf("imds token: %w", err)
-	}
-	token, _ := io.ReadAll(res.Body)
-	res.Body.Close()
-	get := func(path string) ([]byte, error) {
-		req, _ := http.NewRequest("GET", imds+path, nil)
-		req.Header.Set("X-aws-ec2-metadata-token", string(token))
-		res, err := client.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer res.Body.Close()
-		if res.StatusCode != 200 {
-			return nil, fmt.Errorf("imds %s: %d", path, res.StatusCode)
-		}
-		return io.ReadAll(res.Body)
-	}
-	role, err := get("/meta-data/iam/security-credentials/")
-	if err != nil {
-		return awsKeys{}, err
-	}
-	body, err := get("/meta-data/iam/security-credentials/" + strings.TrimSpace(string(role)))
-	if err != nil {
-		return awsKeys{}, err
-	}
-	var c struct {
-		AccessKeyId, SecretAccessKey, Token string
-		Expiration                          time.Time
-	}
-	if err := json.Unmarshal(body, &c); err != nil {
-		return awsKeys{}, err
-	}
-	b.keys = awsKeys{id: c.AccessKeyId, secret: c.SecretAccessKey, token: c.Token, expires: c.Expiration}
-	return b.keys, nil
 }
 
 func (s *server) addDevice(w http.ResponseWriter, r *http.Request, user int64) {
@@ -7075,6 +6613,7 @@ type webUserProfile struct {
 
 type webView struct {
 	Title          string
+	AppStoreID     string
 	AppStoreURL    string
 	OGType         string
 	OGTitle        string
@@ -7315,6 +6854,18 @@ func webIcon(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "image/webp")
 	w.Header().Set("Cache-Control", "public, max-age=604800")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(data)
+}
+
+func webFocusScript(w http.ResponseWriter, r *http.Request) {
+	data, err := templates.ReadFile("templates/focus.js")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = w.Write(data)
 }
@@ -8114,7 +7665,10 @@ func (s *server) renderWebUser(w http.ResponseWriter, r *http.Request, handle, t
 	})
 }
 
-const appStoreURL = "https://apps.apple.com/tw/app/id6817022374"
+const (
+	appStoreID  = "6817022374"
+	appStoreURL = "https://apps.apple.com/tw/app/id" + appStoreID
+)
 
 func (s *server) renderSite(w http.ResponseWriter, r *http.Request, page *template.Template, code int, v webView) {
 	if v.OGTitle == "" {
@@ -8148,6 +7702,7 @@ func (s *server) renderSite(w http.ResponseWriter, r *http.Request, page *templa
 }
 
 func (s *server) render(w http.ResponseWriter, r *http.Request, page *template.Template, code int, v webView) {
+	v.AppStoreID = appStoreID
 	v.AppStoreURL = cmp.Or(appStoreURL, "/#download")
 	if v.OGType == "" {
 		v.OGType = "website"
@@ -8197,7 +7752,11 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, page *template.T
 			imgSrc += " " + u.Scheme + "://" + u.Host
 		}
 	}
-	csp := "default-src 'none'; style-src 'unsafe-inline'; img-src " + imgSrc + "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+	scriptSrc := ""
+	if len(v.Ancestors) > 0 || v.AncestorRoot != nil {
+		scriptSrc = " script-src 'self';"
+	}
+	csp := "default-src 'none';" + scriptSrc + " style-src 'unsafe-inline'; img-src " + imgSrc + "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 	w.Header().Set("Content-Security-Policy", csp)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")

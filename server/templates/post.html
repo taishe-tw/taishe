@@ -6,7 +6,8 @@
 </div>
 </div>
 {{if .Ancestors}}<div class="up">{{range .Ancestors}}{{template "row" (row $ .)}}{{end}}</div>{{else if .AncestorRoot}}<div class="up">{{template "row" (row $ .AncestorRoot)}}<details class="up-more"><summary><span class="more-open">展開中間 {{len .AncestorsMid}} 則回覆</span><span class="more-close">收起中間 {{len .AncestorsMid}} 則回覆</span></summary>{{range .AncestorsMid}}{{template "row" (row $ .)}}{{end}}</details>{{with .AncestorParent}}{{template "row" (row $ .)}}{{end}}</div>{{end}}
-{{with row . .Post}}<article class="post">
+{{if or .Ancestors .AncestorRoot}}<div class="focus-pane">{{end}}
+{{with row . .Post}}<article class="post" id="focus">
 <header>
 {{template "avatar" .}}
 {{template "byline" .}}
@@ -42,4 +43,5 @@
 {{end}}
 {{range .Posts}}{{template "reply" (row $ .)}}{{else}}{{if and (eq .Post.State "active") (not .Post.ThreadLocked)}}<p class="empty"><svg aria-hidden="true"><use href="#bubble"/></svg>還沒有留言</p>{{end}}{{end}}
 {{template "more" .}}
+{{if or .Ancestors .AncestorRoot}}</div><script src="/p/focus.js" defer></script>{{end}}
 {{end}}
